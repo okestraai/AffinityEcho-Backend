@@ -220,10 +220,10 @@ export class UserController {
   @ApiOperation({
     summary: 'Get crisis resources',
     description:
-      'Get mental health, workplace, identity-specific, and self-care crisis resources',
+      "Crisis and safety resources for the member's country: the US set for US members, an international fallback everywhere else",
   })
-  getCrisisResources() {
-    return this.userResourcesService.getCrisisResources();
+  getCrisisResources(@CurrentUser() user: any) {
+    return this.userResourcesService.getCrisisResourcesFor(user.userId);
   }
 
   @Get('resources/community-guidelines')

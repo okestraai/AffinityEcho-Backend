@@ -418,13 +418,18 @@ export class EmailService {
     );
   }
 
-  async sendSafetyResourcesEmail(email: string, username: string) {
+  async sendSafetyResourcesEmail(
+    email: string,
+    username: string,
+    countryCode?: string | null,
+  ) {
     return this.sendEmail(
       email,
       'We Care About You - AffinityEcho',
       'safety-resources',
       {
         username,
+        isUS: (countryCode ?? '').toUpperCase() === 'US',
         supportEmail:
           this.config.get('SUPPORT_EMAIL') || 'support@affinityecho.com',
       },

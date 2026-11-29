@@ -8,28 +8,34 @@ describe('UserResourcesService', () => {
   });
 
   describe('getCrisisResources', () => {
+    it('should give members outside the US the international set', () => {
+      const result = service.getCrisisResources('FR');
+      expect(result.data.emergency.number).toBeNull();
+      expect(JSON.stringify(result.data)).not.toContain('911');
+    });
+
     it('should return success with data', () => {
-      const result = service.getCrisisResources();
+      const result = service.getCrisisResources('US');
       expect(result.success).toBe(true);
       expect(result.data).toBeDefined();
     });
 
     it('should include emergency contact', () => {
-      const result = service.getCrisisResources();
+      const result = service.getCrisisResources('US');
       expect(result.data.emergency).toBeDefined();
       expect(result.data.emergency.number).toBe('911');
       expect(result.data.emergency.available).toBe('24/7');
     });
 
     it('should include categories', () => {
-      const result = service.getCrisisResources();
+      const result = service.getCrisisResources('US');
       expect(result.data.categories).toBeDefined();
       expect(Array.isArray(result.data.categories)).toBe(true);
       expect(result.data.categories.length).toBeGreaterThan(0);
     });
 
     it('should include mental health category', () => {
-      const result = service.getCrisisResources();
+      const result = service.getCrisisResources('US');
       const mentalHealth = result.data.categories.find(
         (c: any) => c.id === 'mental-health',
       );
@@ -38,7 +44,7 @@ describe('UserResourcesService', () => {
     });
 
     it('should include workplace category', () => {
-      const result = service.getCrisisResources();
+      const result = service.getCrisisResources('US');
       const workplace = result.data.categories.find(
         (c: any) => c.id === 'workplace',
       );
@@ -46,7 +52,7 @@ describe('UserResourcesService', () => {
     });
 
     it('should include 988 lifeline', () => {
-      const result = service.getCrisisResources();
+      const result = service.getCrisisResources('US');
       const mentalHealth = result.data.categories.find(
         (c: any) => c.id === 'mental-health',
       );
@@ -58,7 +64,7 @@ describe('UserResourcesService', () => {
     });
 
     it('should have valid resource structure', () => {
-      const result = service.getCrisisResources();
+      const result = service.getCrisisResources('US');
       const firstCategory = result.data.categories[0];
       const firstResource = firstCategory.resources[0];
       expect(firstResource.name).toBeDefined();
@@ -66,7 +72,7 @@ describe('UserResourcesService', () => {
     });
 
     it('should include self-care category', () => {
-      const result = service.getCrisisResources();
+      const result = service.getCrisisResources('US');
       const selfCare = result.data.categories.find(
         (c: any) => c.id === 'self-care',
       );

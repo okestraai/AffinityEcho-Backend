@@ -57,7 +57,7 @@ export class CoachSafetyService {
       'meta-llama/Llama-3.1-8B-Instruct-Turbo';
     this.crisisMessage =
       this.config.get<string>('COACH_CRISIS_MESSAGE') ||
-      "I want to pause our coaching here because what you've shared sounds really serious, and you deserve support from someone trained for this. If you're in immediate danger, please contact your local emergency number now. In the US you can call or text 988 for the Suicide and Crisis Lifeline, any time. You can also reach your employer's confidential assistance program. I'm not able to help with this myself, but I care that you get the right support.";
+      "I want to pause our coaching here because what you've shared sounds really serious, and you deserve support from someone trained for this. If you're in immediate danger, please contact your local emergency number now. In the US you can call or text 988 for the Suicide and Crisis Lifeline, any time. You can also reach workplace or local support services, if available. I'm not able to help with this myself, but I care that you get the right support.";
     this.threatMessage =
       this.config.get<string>('COACH_THREAT_MESSAGE') ||
       "I'm going to stop here. I can't help with anything intended to harm another person. If someone is in danger, please contact your local emergency services right away. I've flagged this so our team can follow up, and I'd encourage you to speak with a professional who can help you work through what you're feeling safely.";
