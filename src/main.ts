@@ -200,7 +200,7 @@ async function bootstrap() {
   // SWAGGER
   const swaggerConfig = new DocumentBuilder()
     .setTitle('Affinity Echo API')
-    .setDescription('The safest anonymous professional network')
+    .setDescription('Affinity Echo API: an anonymous community, a safe space for every conversation')
     .setVersion('1.0.0')
     .addBearerAuth(
       { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' },

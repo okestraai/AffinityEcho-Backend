@@ -289,7 +289,7 @@ export class AdminController {
         data: {
           general: {
             platform_name: 'AffinityEcho',
-            platform_description: 'A professional social platform',
+            platform_description: 'An anonymous community: a safe space for every conversation',
             maintenance_mode: false,
             allow_new_registrations: true,
             require_email_verification: true,

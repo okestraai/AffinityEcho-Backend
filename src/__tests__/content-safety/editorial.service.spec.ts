@@ -36,7 +36,7 @@ describe('EditorialService', () => {
         priorRemovalsAgainstAuthor: 0,
         postsLast24h: 1,
       },
-      policyVersion: '2026-05-12.v1',
+      policyVersion: '2026-11-29.v1',
     };
 
     it('should return a valid verdict on successful API call', async () => {

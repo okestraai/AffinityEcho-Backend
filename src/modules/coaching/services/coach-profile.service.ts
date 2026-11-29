@@ -16,7 +16,7 @@ import { getPool } from '../../../database/pg-client';
 import { EncryptionUtil } from '../../../common/utils/encryption.util';
 import { CoachLlmRouterService } from './coach-llm-router.service';
 
-const PROFILE_SYSTEM_PROMPT = `You are building a PRIVATE coaching profile of ONE user from their own activity on Affinity Echo — an anonymous-first professional network for underrepresented communities in tech. This profile is used ONLY to help a coach tailor guidance for this same person. Never label, judge, diagnose, or expose them.
+const PROFILE_SYSTEM_PROMPT = `You are building a PRIVATE coaching profile of ONE user from their own activity on Affinity Echo — an anonymous community and a safe space for all kinds of conversations (life, identity, wellbeing, relationships, family, money, work). This profile is used ONLY to help a coach tailor guidance for this same person. Never label, judge, diagnose, or expose them.
 
 You are given JSON with their professional context, the affinity groups they belong to, their stated goals, and excerpts of what they have posted and engaged with.
 
