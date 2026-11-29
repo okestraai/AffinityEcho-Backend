@@ -708,6 +708,22 @@ export class TopicService {
   ) {
     logger.info('Updating topic', { topicId, userId });
 
+    // The edit body isn't a validated DTO, so the create rules are checked here.
+    if (
+      dto.title !== undefined &&
+      (typeof dto.title !== 'string' ||
+        !dto.title.trim() ||
+        dto.title.length > 200)
+    ) {
+      throw new BadRequestException('Add a title of up to 200 characters');
+    }
+    if (
+      dto.content !== undefined &&
+      (typeof dto.content !== 'string' || dto.content.length > 5000)
+    ) {
+      throw new BadRequestException('The description can be up to 5000 characters');
+    }
+
     try {
       const { data: topic, error: fetchError } = await this.admin
         .from('forum_topics')

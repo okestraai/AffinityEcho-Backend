@@ -9,6 +9,7 @@ import {
   IsUUID,
   Length,
   Matches,
+  MaxLength,
 } from 'class-validator';
 import { Transform } from 'class-transformer';
 import { AUDIENCES, Audience } from '../../spaces/spaces.constants';
@@ -21,6 +22,8 @@ export class CreateTopicDto {
     maxLength: 200,
   })
   @IsString()
+  @Matches(/\S/, { message: 'Add a title' })
+  @MaxLength(200)
   title!: string;
 
   @ApiProperty({
@@ -30,6 +33,7 @@ export class CreateTopicDto {
     maxLength: 5000,
   })
   @IsString()
+  @MaxLength(5000)
   content!: string;
 
   @ApiPropertyOptional({
