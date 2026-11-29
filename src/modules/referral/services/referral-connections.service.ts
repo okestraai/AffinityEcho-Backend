@@ -38,12 +38,12 @@ export class ReferralConnectionsService {
     try {
       let sentQuery = this.admin
         .from('referral_connections')
-        .select('*, referral_posts(*), receiver:user_profiles!receiver_id(*)')
+        .select('*, referral_posts:referral_post_id(*), receiver:user_profiles!receiver_id(id, username, avatar, job_title, bio)')
         .eq('sender_id', userId);
 
       let receivedQuery = this.admin
         .from('referral_connections')
-        .select('*, referral_posts(*), sender:user_profiles!sender_id(*)')
+        .select('*, referral_posts:referral_post_id(*), sender:user_profiles!sender_id(id, username, avatar, job_title, bio)')
         .eq('receiver_id', userId);
 
       if (status && status !== 'all') {
@@ -145,7 +145,7 @@ export class ReferralConnectionsService {
       const { data, error } = await this.admin
         .from('referral_connections')
         .select(
-          '*, referral_posts(*), sender:user_profiles!sender_id(*), receiver:user_profiles!receiver_id(*)',
+          '*, referral_posts:referral_post_id(*), sender:user_profiles!sender_id(id, username, avatar, job_title, bio), receiver:user_profiles!receiver_id(id, username, avatar, job_title, bio)',
         )
         .eq('id', connectionId)
         .single();
@@ -357,7 +357,7 @@ export class ReferralConnectionsService {
     try {
       const { data: connection, error: fetchError } = await this.admin
         .from('referral_connections')
-        .select('*, referral_posts(*)')
+        .select('*, referral_posts:referral_post_id(*)')
         .eq('id', connectionId)
         .single();
 

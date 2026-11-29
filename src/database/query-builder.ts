@@ -210,6 +210,7 @@ function parseSelectString(selectStr: string, tableName: string): ParsedSelect {
         nooks: 'nooks',
         conversations: 'conversations',
         messages: 'messages',
+        referral_posts: 'referral_posts',
       };
       // If rawFk is a known table name, use it directly as the target table
       const targetTable = knownTables.has(rawFk)
@@ -546,7 +547,10 @@ export class QueryChain {
         const relColNames = rel.columns.includes('id')
           ? rel.columns
           : ['id', ...rel.columns];
-        const relCols = relColNames.map((c) => escapeIdentifier(c)).join(', ');
+        // "(*)" means every column of the related row.
+        const relCols = rel.columns.includes('*')
+          ? '*'
+          : relColNames.map((c) => escapeIdentifier(c)).join(', ');
         const placeholders = fkValues.map((_, i) => `$${i + 1}`).join(', ');
         const relSql = `SELECT ${relCols} FROM ${escapeIdentifier(rel.targetTable)} WHERE id IN (${placeholders})`;
         const relResult = await this.pool.query(relSql, fkValues);

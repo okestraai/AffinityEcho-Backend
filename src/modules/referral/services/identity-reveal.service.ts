@@ -35,7 +35,7 @@ export class IdentityRevealService {
       let query = this.admin
         .from('identity_reveals')
         .select(
-          '*, connection:referral_connections(*), requester:user_profiles!requester_id(*), responder:user_profiles!responder_id(*)',
+          '*, connection:referral_connections(*), requester:user_profiles!requester_id(id, username, avatar), responder:user_profiles!responder_id(id, username, avatar)',
         )
         .or(`requester_id.eq.${userId},responder_id.eq.${userId}`);
 
