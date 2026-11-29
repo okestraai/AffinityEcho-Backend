@@ -151,6 +151,11 @@ describe('UserAccountService', () => {
         confirmDeletion: true,
       });
       expect(result.success).toBe(true);
+      // The avatar column can't be null, so deletion must set a value.
+      const update = updateChain.update.mock.calls[0][0];
+      expect(update.avatar).toBeTruthy();
+      expect(update.first_name_encrypted).toBeNull();
+      expect(update.is_deleted).toBe(true);
     });
 
     it('should throw if not confirmed', async () => {

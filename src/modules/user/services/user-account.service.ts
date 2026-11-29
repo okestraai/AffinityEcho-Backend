@@ -163,7 +163,22 @@ export class UserAccountService {
         .update({
           email: anonymousEmail,
           username: anonymousUsername,
-          avatar: null,
+          // The avatar column can't be empty, so deleted accounts get the anonymous one.
+          avatar: '👤',
+          first_name_encrypted: null,
+          company_encrypted: null,
+          company_alumni_encrypted: null,
+          school_alumni_encrypted: null,
+          career_level_encrypted: null,
+          affinity_tags_encrypted: null,
+          // Lets the same Google or Apple account sign up again later.
+          google_id: null,
+          apple_id: null,
+          last_name_encrypted: null,
+          race_encrypted: null,
+          gender_encrypted: null,
+          school_encrypted: null,
+          password_hash: null,
           bio: null,
           job_title: null,
           location: null,
