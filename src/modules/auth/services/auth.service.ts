@@ -5,6 +5,8 @@ import {
   ConflictException,
   InternalServerErrorException,
   Optional,
+  ServiceUnavailableException,
+  HttpException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
@@ -827,7 +829,7 @@ export class AuthService {
           );
         }
 
-        await this.createProfile(
+        const made = await this.createProfile(
           userId,
           username,
           email,
@@ -837,6 +839,10 @@ export class AuthService {
           undefined,
           appleId,
         );
+        // Tokens for a profile that wasn't saved would be refused on every request.
+        if (!made) {
+          throw new BadRequestException('We could not create your account, please try again');
+        }
 
         // Store encrypted name
         if (firstNameEncrypted || lastNameEncrypted) {
@@ -988,7 +994,7 @@ export class AuthService {
         const username = this.generateUsername();
         const avatar = AvatarGenerator.generate(userId).emoji;
 
-        await this.createProfile(
+        const made = await this.createProfile(
           userId,
           username,
           email,
@@ -997,6 +1003,10 @@ export class AuthService {
           'google',
           googleId,
         );
+        // Tokens for a profile that wasn't saved would be refused on every request.
+        if (!made) {
+          throw new BadRequestException('We could not create your account, please try again');
+        }
 
         // Confirm email automatically for Google users
         await this.admin
@@ -1209,15 +1219,23 @@ export class AuthService {
       // Verify the user still exists
       const { data: user, error: userError } = await this.admin
         .from('user_profiles')
-        .select('id, email')
+        .select('id, email, is_suspended, is_deleted')
         .eq('id', payload.sub)
         .maybeSingle();
 
-      if (userError || !user) {
+      if (userError) {
+        throw new ServiceUnavailableException(
+          'Sign-in check is unavailable, please try again',
+        );
+      }
+      if (!user || user.is_deleted) {
         logger.warn('User not found during token refresh', {
           error: userError?.message,
         });
         throw new UnauthorizedException(MSG.AUTH.ACCOUNT_NOT_EXISTS);
+      }
+      if (user.is_suspended) {
+        throw new UnauthorizedException(MSG.AUTH.ACCOUNT_SUSPENDED);
       }
 
       const tokens = this.generateTokens(user.id, user.email);
@@ -1225,7 +1243,7 @@ export class AuthService {
       logger.info('Token refresh successful', { userId: payload.sub });
       return tokens;
     } catch (err) {
-      if (err instanceof UnauthorizedException) throw err;
+      if (err instanceof HttpException) throw err;
       const message = err instanceof Error ? err.message : String(err);
       logger.warn('Invalid refresh token', { error: message });
 

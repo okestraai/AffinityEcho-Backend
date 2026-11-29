@@ -4,6 +4,8 @@ import { ConfigService } from '@nestjs/config';
 import logger from '../../common/utils/logger.util';
 import * as jwt from 'jsonwebtoken';
 import { MSG } from '../constants/messages';
+import { supabaseAdmin } from '../../database/supabase.client';
+import { assertActiveAccount } from './account-state';
 
 @Injectable()
 export class WsJwtGuard implements CanActivate {
@@ -50,6 +52,12 @@ export class WsJwtGuard implements CanActivate {
         userId: decoded.sub,
         email: decoded.email,
       });
+
+      try {
+        await assertActiveAccount(supabaseAdmin(this.config), decoded.sub);
+      } catch (stateError: any) {
+        throw new WsException(stateError.message);
+      }
 
       // Attach user to socket
       client.data.user = {
