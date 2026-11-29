@@ -11,6 +11,7 @@ import { buildMeta, parsePagination } from '../admin.helpers';
 import { AdminUsersService } from './admin-users.service';
 import { RedisService } from '../../../common/services/redis.service';
 import PDFDocument from 'pdfkit';
+import logger from '../../../common/utils/logger.util';
 
 // Maps API type names to their source tables, content column, author column, and hidden-column support
 const CONTENT_CONFIG: Record<
@@ -501,7 +502,7 @@ export class AdminModerationService {
       .update({ is_pinned: isPinned })
       .eq('id', topicId);
 
-    if (error) throw new BadRequestException(error.message);
+    if (error) throw this.saveFailed(error);
 
     await this.adminUsers.logAction(
       adminId,
@@ -529,7 +530,7 @@ export class AdminModerationService {
       .update({ is_locked: isLocked })
       .eq('id', topicId);
 
-    if (error) throw new BadRequestException(error.message);
+    if (error) throw this.saveFailed(error);
 
     await this.adminUsers.logAction(
       adminId,
@@ -576,7 +577,7 @@ export class AdminModerationService {
         .eq('content_type', contentType)
         .eq('content_id', contentId);
 
-      if (error) throw new BadRequestException(error.message);
+      if (error) throw this.saveFailed(error);
     } else {
       // Insert new
       const { error } = await this.admin.from('content_moderation').insert({
@@ -591,7 +592,7 @@ export class AdminModerationService {
         updated_at: now,
       });
 
-      if (error) throw new BadRequestException(error.message);
+      if (error) throw this.saveFailed(error);
     }
   }
 
@@ -1090,5 +1091,14 @@ export class AdminModerationService {
     if (query.flagged === 'true') parts.push('flagged');
 
     return parts.length > 0 ? `-${parts.join('-')}` : '';
+  }
+
+  // Logs the database error and answers with plain text, never the raw database message.
+  private saveFailed(error: { message?: string; code?: string }) {
+    logger.error('Moderation change could not be saved', {
+      error: error.message,
+      code: error.code,
+    });
+    return new BadRequestException('This change could not be saved, please try again');
   }
 }
