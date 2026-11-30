@@ -21,13 +21,19 @@ import { JoinNookDto } from '../dto/join-nook.dto';
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../../../common/decorators/current-user.decorator';
 import { NookActiveGuard } from '../guards/nook-active.guard';
+import { PermissionGuard } from '../../../common/guards/permission.guard';
+import { RequirePermission } from '../../../common/decorators/require-permission.decorator';
 
+import { SpacesService } from '../../spaces/spaces.service';
 @ApiTags('Nook Members')
 @Controller('nooks/:id/members')
 @ApiBearerAuth('access-token')
 @UseGuards(JwtAuthGuard)
 export class NookMembersController {
-  constructor(private readonly membersService: NookMembersService) {}
+  constructor(
+    private readonly membersService: NookMembersService,
+    private readonly spaces: SpacesService,
+  ) {}
 
   @Post('join')
   @UseGuards(NookActiveGuard)
@@ -50,6 +56,7 @@ export class NookMembersController {
     @Body() joinDto: JoinNookDto,
     @CurrentUser() user: any,
   ) {
+    await this.spaces.assertNook(user.userId, nookId, 'nook.join');
     return this.membersService.join(nookId, user.userId, joinDto);
   }
 
@@ -71,6 +78,8 @@ export class NookMembersController {
   }
 
   @Get()
+  @UseGuards(PermissionGuard)
+  @RequirePermission('nooks:view')
   @ApiOperation({
     summary: 'Get nook members',
     description: 'Get list of nook members (admin only)',
@@ -84,11 +93,7 @@ export class NookMembersController {
     status: 403,
     description: 'Forbidden - admin only',
   })
-  async getMembers(
-    @Param('id', ParseUUIDPipe) nookId: string,
-    @CurrentUser() user: any,
-  ) {
-    // TODO: Add admin check
+  async getMembers(@Param('id', ParseUUIDPipe) nookId: string) {
     return this.membersService.getMembers(nookId);
   }
 }

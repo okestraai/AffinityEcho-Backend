@@ -1,13 +1,25 @@
 import { Injectable, BadRequestException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { supabaseAdmin } from '../../../database/supabase.client';
+import { getPool } from '../../../database/pg-client';
+import logger from '../../../common/utils/logger.util';
 import { AdminUsersService } from './admin-users.service';
+import {
+  EVENT_DEFAULTS,
+  STORAGE_DEFAULTS,
+  checkEventSettings,
+  checkStorageSettings,
+  clearEventSettingsCache,
+} from '../../events/event-settings';
+import { coverBucketStatus } from '../../events/cover-bucket';
 
 const VALID_KEYS = [
   'general',
   'security',
   'notifications',
   'moderation',
+  'events',
+  'storage',
 ] as const;
 type SettingKey = (typeof VALID_KEYS)[number];
 
@@ -30,10 +42,18 @@ export class AdminSettingsService {
 
     if (error) throw new BadRequestException(error.message);
 
-    const settings: Record<string, any> = {};
+    const settings: Record<string, any> = {
+      events: { ...EVENT_DEFAULTS },
+      storage: { ...STORAGE_DEFAULTS },
+    };
     for (const row of data ?? []) {
-      settings[row.key] = row.value;
+      settings[row.key] =
+        row.key === 'events' || row.key === 'storage'
+          ? { ...settings[row.key], ...row.value }
+          : row.value;
     }
+    // Read only: set on the server, shown so admins know whether the bucket can be chosen.
+    settings.storage_status = coverBucketStatus(this.config);
 
     return { success: true, data: settings };
   }
@@ -51,30 +71,39 @@ export class AdminSettingsService {
       );
     }
 
-    // Fetch current value and merge (partial update)
-    const { data: existing } = await this.admin
-      .from('system_settings')
-      .select('value')
-      .eq('key', key)
-      .maybeSingle();
+    if (!value || typeof value !== 'object' || Array.isArray(value))
+      throw new BadRequestException('Settings must be sent as an object');
 
-    const merged = { ...(existing?.value ?? {}), ...value };
+    // Event and storage values are checked strictly; the older sections keep their free-form shape.
+    if (key === 'events') value = checkEventSettings(value);
+    if (key === 'storage')
+      value = checkStorageSettings(
+        value,
+        coverBucketStatus(this.config).bucketReady,
+      );
 
-    const { data, error } = await this.admin
-      .from('system_settings')
-      .upsert(
-        {
-          key,
-          value: merged,
-          updated_by: adminId,
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: 'key' },
-      )
-      .select('key, value, updated_at')
-      .single();
-
-    if (error) throw new BadRequestException(error.message);
+    // Merged inside the database in one step, so two admins saving at once both keep their change.
+    let data: {
+      key: string;
+      value: Record<string, unknown>;
+      updated_at: string;
+    };
+    try {
+      const { rows } = await getPool().query(
+        `INSERT INTO system_settings (key, value, updated_by, updated_at)
+         VALUES ($1, $2::jsonb, $3, now())
+         ON CONFLICT (key) DO UPDATE
+           SET value = system_settings.value || EXCLUDED.value,
+               updated_by = EXCLUDED.updated_by, updated_at = now()
+         RETURNING key, value, updated_at`,
+        [key, JSON.stringify(value ?? {}), adminId],
+      );
+      data = rows[0];
+    } catch (err: any) {
+      logger.error('Settings save failed', { key, error: err?.message });
+      throw new BadRequestException('Could not save the settings');
+    }
+    if (key === 'events' || key === 'storage') clearEventSettingsCache();
 
     await this.adminUsers.logAction(
       adminId,

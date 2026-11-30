@@ -235,7 +235,7 @@ export class NookMessagesService {
     // Check nook exists and is active (select only needed fields)
     const { data: nook, error: nookError } = await this.admin
       .from('nooks')
-      .select('id, is_active, is_locked, expires_at, messages_count')
+      .select('id, is_active, is_locked, expires_at, messages_count, members_count')
       .eq('id', nookId)
       .single();
 
@@ -249,7 +249,31 @@ export class NookMessagesService {
       throw new BadRequestException(MSG.NOOK.EXPIRED);
     }
 
-    // Check if user is a member
+    // Posting makes you a member, since the apps have no separate join step.
+    const { data: membership } = await this.admin
+      .from('nook_members')
+      .select('id')
+      .eq('nook_id', nookId)
+      .eq('user_id', userId)
+      .maybeSingle();
+    if (!membership) {
+      const { error: joinError } = await this.admin
+        .from('nook_members')
+        .insert([{ nook_id: nookId, user_id: userId, is_anonymous: true }]);
+      if (!joinError) {
+        await this.admin
+          .from('nooks')
+          .update({ members_count: (nook.members_count || 0) + 1 })
+          .eq('id', nookId);
+      } else if (joinError.code !== '23505') {
+        logger.error('Could not add nook member before posting', {
+          nookId,
+          error: joinError.message,
+        });
+        throw new BadRequestException(MSG.NOOK.POST_FAILED);
+      }
+    }
+
     // Validate parent message if replying
     if (parent_message_id) {
       const { data: parentMessage } = await this.admin

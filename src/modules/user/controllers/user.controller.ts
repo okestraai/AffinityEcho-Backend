@@ -12,6 +12,7 @@ import {
   UseGuards,
   Req,
   HttpCode,
+  HttpStatus,
   BadRequestException,
   InternalServerErrorException,
 } from '@nestjs/common';
@@ -57,6 +58,7 @@ import {
   ChangePasswordDto,
 } from '../dto/update-profile.dto';
 
+import { StudentStatusDto } from '../dto/student-status.dto';
 @ApiTags('User')
 @ApiBearerAuth()
 @Controller('user')
@@ -218,10 +220,10 @@ export class UserController {
   @ApiOperation({
     summary: 'Get crisis resources',
     description:
-      'Get mental health, workplace, identity-specific, and self-care crisis resources',
+      "Crisis and safety resources for the member's country: the US set for US members, an international fallback everywhere else",
   })
-  getCrisisResources() {
-    return this.userResourcesService.getCrisisResources();
+  getCrisisResources(@CurrentUser() user: any) {
+    return this.userResourcesService.getCrisisResourcesFor(user.userId);
   }
 
   @Get('resources/community-guidelines')
@@ -384,6 +386,20 @@ export class UserController {
     return this.unifiedProfileService.updateProfile(req.user.sub, dto);
   }
 
+  @Post('country-prompt/dismiss')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Stop showing the "Where are you based?" prompt' })
+  async dismissCountryPrompt(@Req() req: any) {
+    return this.unifiedProfileService.dismissCountryPrompt(req.user.sub);
+  }
+
+  @Post('student-status')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Answer "Still a student?"' })
+  async answerStudentCheck(@Req() req: any, @Body() dto: StudentStatusDto) {
+    return this.unifiedProfileService.answerStudentCheck(req.user.sub, dto);
+  }
+
   // ============ COMPANY VERIFICATION ============
 
   @Post('verify-company-email')
@@ -451,8 +467,8 @@ export class UserController {
   @Get(':userId/stats')
   @ApiOperation({ summary: 'Get user statistics' })
   @ApiParam({ name: 'userId', description: 'User ID' })
-  getUserStats(@Param('userId') userId: string) {
-    return this.userProfileService.getUserStats(userId);
+  async getUserStats(@Req() req: any, @Param('userId') userId: string) {
+    return this.userProfileService.getStatsFor(userId, req.user.sub);
   }
 
   @Get(':userId/badges')

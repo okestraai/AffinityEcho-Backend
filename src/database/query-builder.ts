@@ -210,6 +210,7 @@ function parseSelectString(selectStr: string, tableName: string): ParsedSelect {
         nooks: 'nooks',
         conversations: 'conversations',
         messages: 'messages',
+        referral_posts: 'referral_posts',
       };
       // If rawFk is a known table name, use it directly as the target table
       const targetTable = knownTables.has(rawFk)
@@ -383,8 +384,9 @@ export class QueryChain {
     return this;
   }
 
-  or(expr: string): this {
-    this.filters.push({ type: 'or', expr });
+  // No expression means no filter, so callers can pass an optional limit.
+  or(expr?: string | null): this {
+    if (expr) this.filters.push({ type: 'or', expr });
     return this;
   }
 
@@ -545,7 +547,10 @@ export class QueryChain {
         const relColNames = rel.columns.includes('id')
           ? rel.columns
           : ['id', ...rel.columns];
-        const relCols = relColNames.map((c) => escapeIdentifier(c)).join(', ');
+        // "(*)" means every column of the related row.
+        const relCols = rel.columns.includes('*')
+          ? '*'
+          : relColNames.map((c) => escapeIdentifier(c)).join(', ');
         const placeholders = fkValues.map((_, i) => `$${i + 1}`).join(', ');
         const relSql = `SELECT ${relCols} FROM ${escapeIdentifier(rel.targetTable)} WHERE id IN (${placeholders})`;
         const relResult = await this.pool.query(relSql, fkValues);
@@ -619,7 +624,8 @@ export class QueryChain {
     const sql = `UPDATE ${escapeIdentifier(this.table)} SET ${sets} ${where} RETURNING *`;
     const result = await this.pool.query(sql);
 
-    if (this.isSingle) {
+    // maybeSingle() means one row or null, as for a select.
+    if (this.isSingle || this.isMaybeSingle) {
       return { data: result.rows[0] || null, error: null };
     }
     return { data: result.rows, error: null };
@@ -642,7 +648,8 @@ export class QueryChain {
               .join(', ');
       const sql = `DELETE FROM ${escapeIdentifier(this.table)} ${where} RETURNING ${returnCols}`;
       const result = await this.pool.query(sql);
-      if (this.isSingle) return { data: result.rows[0] || null, error: null };
+      if (this.isSingle || this.isMaybeSingle)
+        return { data: result.rows[0] || null, error: null };
       return { data: result.rows, error: null };
     }
     const sql = `DELETE FROM ${escapeIdentifier(this.table)} ${where}`;

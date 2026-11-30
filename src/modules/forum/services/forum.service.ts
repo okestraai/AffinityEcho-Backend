@@ -13,7 +13,7 @@ import { ForumFiltersDto } from '../dto/forum-filters.dto';
 import logger from '../../../common/utils/logger.util';
 import { FORUM_FIELDS } from '../../../common/constants/select-fields';
 import { MSG } from '../../../common/constants/messages';
-import { searchValue } from '../../../database/query-builder';
+import { filterValue, searchValue } from '../../../database/query-builder';
 
 interface Forum {
   id: string;
@@ -111,7 +111,10 @@ export class ForumService {
     }
   }
 
-  async findAllForums(filters: ForumFiltersDto) {
+  async findAllForums(
+    filters: ForumFiltersDto,
+    viewer: { isStaff: boolean } = { isStaff: false },
+  ) {
     logger.info('Fetching forums', {
       filters,
       isGlobalType: typeof filters.isGlobal,
@@ -144,6 +147,13 @@ export class ForumService {
 
       let query = this.admin.from('forums').select('*', { count: 'exact' });
 
+      // Members never see hidden or deleted forums.
+      if (!viewer.isStaff) {
+        query = query
+          .or('is_hidden.is.null,is_hidden.eq.false')
+          .is('deleted_at', null);
+      }
+
       // Apply filters
       if (search) {
         query = query.or(
@@ -151,12 +161,12 @@ export class ForumService {
         );
       }
 
+      // A space lists its own forums plus the Shared forums.
       if (companyName !== undefined) {
-        query = query.eq('company_name', companyName);
-      }
-
-      // FIX: Add explicit logging for isGlobal filter
-      if (isGlobal !== undefined) {
+        query = query.or(
+          `company_name.eq.${filterValue(companyName)},is_shared.is.true`,
+        );
+      } else if (isGlobal !== undefined) {
         logger.debug('Applying isGlobal filter', {
           isGlobal,
           isGlobalType: typeof isGlobal,
@@ -179,6 +189,12 @@ export class ForumService {
         };
         query = query.gte('last_activity', timeMap[timeFilter].toISOString());
       }
+
+      // The space's own forums in admins' order, then Shared, then Other topics.
+      query = query
+        .order('is_other_topics', { ascending: true })
+        .order('is_shared', { ascending: true })
+        .order('sort_order', { ascending: true });
 
       // Apply sorting
       switch (sortBy) {
@@ -245,6 +261,7 @@ export class ForumService {
             id,
             title,
             content,
+            label,
             created_at,
             views_count,
             comments_count,
@@ -302,7 +319,18 @@ export class ForumService {
 
     try {
       // Check if forum exists
-      await this.findForumById(id);
+      const current = await this.findForumById(id);
+      if (
+        current.is_other_topics &&
+        (updateForumDto.isGlobal !== undefined ||
+          updateForumDto.companyName !== undefined ||
+          (updateForumDto.name !== undefined &&
+            updateForumDto.name !== current.name))
+      ) {
+        throw new ConflictException(
+          "Other topics can't be renamed or moved to another space",
+        );
+      }
 
       const updateData: any = {
         updated_at: new Date().toISOString(),
@@ -346,7 +374,8 @@ export class ForumService {
     } catch (error) {
       if (
         error instanceof NotFoundException ||
-        error instanceof BadRequestException
+        error instanceof BadRequestException ||
+        error instanceof ConflictException
       ) {
         throw error;
       }
@@ -363,7 +392,12 @@ export class ForumService {
 
     try {
       // Check if forum exists
-      await this.findForumById(id);
+      const current = await this.findForumById(id);
+      if (current.is_other_topics) {
+        throw new ConflictException(
+          "Other topics can't be deleted: topics without a forum go there",
+        );
+      }
 
       const { error } = await this.admin.from('forums').delete().eq('id', id);
 
@@ -380,7 +414,8 @@ export class ForumService {
     } catch (error) {
       if (
         error instanceof NotFoundException ||
-        error instanceof BadRequestException
+        error instanceof BadRequestException ||
+        error instanceof ConflictException
       ) {
         throw error;
       }
@@ -395,6 +430,8 @@ export class ForumService {
     try {
       // Check if forum exists
       const forum = await this.findForumById(forumId);
+      if (forum.is_hidden || forum.deleted_at)
+        throw new NotFoundException(MSG.FORUM.NOT_FOUND);
 
       // Check if user is already a member
       const { data: existingMember, error: checkError } = await this.admin
@@ -644,6 +681,7 @@ export class ForumService {
         icon: '📈',
         is_global: false,
         category: 'foundation',
+        is_other_topics: false,
         rules: [
           'Be respectful and professional in all interactions',
           'Share experiences honestly while maintaining privacy',
@@ -657,6 +695,7 @@ export class ForumService {
         icon: '🤝',
         is_global: false,
         category: 'foundation',
+        is_other_topics: false,
         rules: [
           'Be respectful and professional in all interactions',
           'Share experiences honestly while maintaining privacy',
@@ -670,6 +709,7 @@ export class ForumService {
         icon: '⚖️',
         is_global: false,
         category: 'foundation',
+        is_other_topics: false,
         rules: [
           'Be respectful and professional in all interactions',
           'Share experiences honestly while maintaining privacy',
@@ -683,6 +723,7 @@ export class ForumService {
         icon: '🎯',
         is_global: false,
         category: 'foundation',
+        is_other_topics: false,
         rules: [
           'Be respectful and professional in all interactions',
           'Share experiences honestly while maintaining privacy',
@@ -696,6 +737,7 @@ export class ForumService {
         icon: '🌱',
         is_global: false,
         category: 'foundation',
+        is_other_topics: false,
         rules: [
           'Be respectful and professional in all interactions',
           'Share experiences honestly while maintaining privacy',
@@ -704,6 +746,22 @@ export class ForumService {
         moderators: [],
       },
     ];
+
+    // Topics posted without a forum land here.
+    foundationForums.push({
+      name: 'Other topics',
+      description: "Anything that doesn't fit another forum",
+      icon: '💭',
+      is_global: false,
+      category: 'other',
+      is_other_topics: true,
+      rules: [
+        'Be respectful and professional in all interactions',
+        'Share experiences honestly while maintaining privacy',
+        'Support others and contribute constructively',
+      ],
+      moderators: [],
+    });
 
     const createdForums: any[] = [];
 
@@ -912,7 +970,9 @@ export class ForumService {
       `,
         )
         .eq('company_name', companyName)
-        .eq('is_global', false);
+        .eq('is_global', false)
+        .or('is_hidden.is.null,is_hidden.eq.false')
+        .is('deleted_at', null);
 
       if (error) {
         logger.error(MSG.FORUM.METRICS_FAILED, {
@@ -1011,10 +1071,15 @@ export class ForumService {
         topic_count,
         member_count,
         last_activity,
-        category
+        category,
+        is_shared,
+        is_other_topics,
+        sort_order
       `,
         )
         .eq('is_global', true)
+        .or('is_hidden.is.null,is_hidden.eq.false')
+        .is('deleted_at', null)
         .order('topic_count', { ascending: false })
         .order('member_count', { ascending: false });
 
@@ -1081,11 +1146,18 @@ export class ForumService {
         last_activity,
         category,
         rules,
-        moderators
+        moderators,
+        is_other_topics,
+        sort_order
         `,
         )
+        // Every forum in the space, in admins' order, with Other topics last.
         .eq('company_name', companyName)
-        .eq('category', 'foundation')
+        .eq('is_global', false)
+        .or('is_hidden.is.null,is_hidden.eq.false')
+        .is('deleted_at', null)
+        .order('is_other_topics', { ascending: true })
+        .order('sort_order', { ascending: true })
         .order('name', { ascending: true });
 
       if (error) {
@@ -1187,6 +1259,8 @@ export class ForumService {
           category: forum.category,
           rules: forum.rules || [],
           moderators: forum.moderators || [],
+          is_other_topics: !!forum.is_other_topics,
+          sort_order: forum.sort_order ?? 0,
           originalTopicCount: forum.topic_count || 0,
           originalMemberCount: forum.member_count || 0,
           lastActivity: forum.last_activity,
@@ -1211,12 +1285,8 @@ export class ForumService {
         0,
       );
 
-      // Sort forums by activity level (most active first)
-      const sortedForums = forumsWithDetailedMetrics.sort((a: any, b: any) => {
-        const aScore = a.metrics.topicCount * 2 + a.metrics.memberCount;
-        const bScore = b.metrics.topicCount * 2 + b.metrics.memberCount;
-        return bScore - aScore;
-      });
+      // Kept in the admins' order from the query, with Other topics last.
+      const sortedForums = forumsWithDetailedMetrics;
 
       const result = {
         companyName,

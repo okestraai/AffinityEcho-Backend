@@ -13,6 +13,7 @@ import { POLICY_VERSION } from './editorial-prompts';
 import { EmailService } from '../../../common/utils/email/email.service';
 import { NotificationsService } from '../../notifications/notifications.service';
 import { RedisService } from '../../../common/services/redis.service';
+import { crisisLine } from '../../../common/constants/safety-resources';
 
 export interface ModerationJobData {
   contentType: string;
@@ -570,6 +571,12 @@ export class EditorialProcessor extends WorkerHost {
    * Content is NOT hidden — this is purely a supportive outreach.
    */
   private async sendSafetyResources(authorId: string): Promise<void> {
+    const { data: profile } = await this.admin
+      .from('user_profiles')
+      .select('email, username, country_code')
+      .eq('id', authorId)
+      .single();
+
     // In-app notification
     await this.notificationsService.createNotification({
       user_id: authorId,
@@ -577,7 +584,7 @@ export class EditorialProcessor extends WorkerHost {
       type: 'safety_resources',
       title: 'We Care About You',
       message:
-        'If you or someone you know is struggling, free confidential support is available. Call or text 988.',
+        `If you or someone you know is struggling, free confidential support is available: ${crisisLine(profile?.country_code)}.`,
       action_url: undefined,
       reference_id: undefined,
       reference_type: undefined,
@@ -586,16 +593,11 @@ export class EditorialProcessor extends WorkerHost {
     });
 
     // Email
-    const { data: profile } = await this.admin
-      .from('user_profiles')
-      .select('email, username')
-      .eq('id', authorId)
-      .single();
-
     if (profile?.email) {
       await this.emailService.sendSafetyResourcesEmail(
         profile.email,
         profile.username,
+        profile.country_code,
       );
     }
   }

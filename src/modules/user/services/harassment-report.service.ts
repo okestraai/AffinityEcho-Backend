@@ -7,6 +7,7 @@ import { ConfigService } from '@nestjs/config';
 import { supabaseAdmin } from '../../../database/supabase.client';
 import logger from '../../../common/utils/logger.util';
 import { CreateHarassmentReportDto } from '../dto/update-profile.dto';
+import { crisisLine } from '../../../common/constants/safety-resources';
 
 @Injectable()
 export class HarassmentReportService {
@@ -14,6 +15,16 @@ export class HarassmentReportService {
 
   constructor(private config: ConfigService) {
     this.admin = supabaseAdmin(config);
+  }
+
+  // The emergency advice for the member's country.
+  private async emergencyLine(userId: string): Promise<string> {
+    const { data } = await this.admin
+      .from('user_profiles')
+      .select('country_code')
+      .eq('id', userId)
+      .maybeSingle();
+    return crisisLine(data?.country_code);
   }
 
   private generateReferenceNumber(): string {
@@ -75,7 +86,7 @@ export class HarassmentReportService {
           createdAt: data.created_at,
         },
         message: dto.immediateRisk
-          ? 'Report submitted. Due to immediate risk, this has been flagged for urgent review. If you are in danger, please call 911.'
+          ? `Report submitted. Due to immediate risk, this has been flagged for urgent review. If you are in danger, ${await this.emergencyLine(userId)}.`
           : 'Report submitted successfully. Our team will review it within 24-48 hours.',
       };
     } catch (error) {

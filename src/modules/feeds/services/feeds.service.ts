@@ -40,6 +40,8 @@ interface FeedItem {
   user_reactions?: Record<string, boolean>;
 }
 
+import { SpacesService } from '../../spaces/spaces.service';
+import { filterValue } from '../../../database/query-builder';
 @Injectable()
 export class FeedsService {
   private admin;
@@ -51,42 +53,9 @@ export class FeedsService {
     private identityReveal: IdentityRevealUtil,
     private redis: RedisService,
     private contentSafety: ContentSafetyService,
+    private spaces: SpacesService,
   ) {
     this.admin = supabaseAdmin(config);
-  }
-
-  /**
-   * Fetch user's company list (current + alumni) for company-scoped filtering.
-   */
-  private async getUserCompanyList(userId: string): Promise<string[]> {
-    const { data: profile } = await this.admin
-      .from('user_profiles')
-      .select('company_encrypted, company_alumni_encrypted')
-      .eq('id', userId)
-      .single();
-
-    if (!profile) return [];
-
-    const companies: string[] = [];
-
-    if (profile.company_encrypted) {
-      try {
-        companies.push(this.encryption.decrypt(profile.company_encrypted));
-      } catch {}
-    }
-
-    if (
-      profile.company_alumni_encrypted &&
-      Array.isArray(profile.company_alumni_encrypted)
-    ) {
-      for (const enc of profile.company_alumni_encrypted) {
-        try {
-          companies.push(this.encryption.decrypt(enc));
-        } catch {}
-      }
-    }
-
-    return companies.filter(Boolean);
   }
 
   async getAggregatedFeed(userId: string, queryDto: QueryFeedDto) {
@@ -141,10 +110,11 @@ export class FeedsService {
         const contentFetchers: Promise<FeedItem[]>[] = [];
 
         // Pre-fetch user's company list for company-scoped filtering
-        let userCompanyList: string[] | null = null;
-        if (filter === FeedFilter.COMPANY || company) {
-          userCompanyList = await this.getUserCompanyList(userId);
-        }
+        // Every feed view is limited to the member's own spaces, not only the company view.
+        const viewer = await this.spaces.forUser(userId);
+        const userCompanyList: string[] = viewer.spaces;
+        if (company)
+          this.spaces.assertInSpace(viewer, userId, company, 'feed.company');
 
         if (
           contentType === ContentTypeFilter.ALL ||
@@ -359,14 +329,16 @@ export class FeedsService {
       // Filter by user's company list (current + alumni)
       const companyList =
         userCompanyList && userCompanyList.length > 0 ? userCompanyList : [];
-      if (company) {
-        query = query.eq('company_name', company);
-      } else if (companyList.length > 0) {
-        query = query.in('company_name', companyList);
-      }
+      // A member with no space sees no company posts.
+      query = query.in('company_name', company ? [company] : companyList);
     } else if (filter === FeedFilter.GLOBAL) {
       query = query.eq('visibility', 'global');
-    } else if (filter === FeedFilter.FOLLOWING) {
+    } else {
+      query = query.or(
+        spaceFilter('visibility.neq.company', userCompanyList ?? []),
+      );
+    }
+    if (filter === FeedFilter.FOLLOWING) {
       if (followingIds && followingIds.length > 0) {
         query = query.in('user_id', followingIds);
       } else {
@@ -476,17 +448,22 @@ export class FeedsService {
       .neq('user_id', userId);
 
     if (filter === FeedFilter.COMPANY || company) {
-      query = query.eq('scope', 'company');
+      // Space topics are stored with scope 'local'; the company name is what matters.
       const companyList =
         userCompanyList && userCompanyList.length > 0 ? userCompanyList : [];
-      if (company) {
-        query = query.eq('company_name', company);
-      } else if (companyList.length > 0) {
-        query = query.in('company_name', companyList);
-      }
+      // A member with no space sees no company posts.
+      query = query.in('company_name', company ? [company] : companyList);
     } else if (filter === FeedFilter.GLOBAL) {
       query = query.eq('scope', 'global');
-    } else if (filter === FeedFilter.FOLLOWING) {
+    } else {
+      query = query.or(
+        spaceFilter(
+          'scope.eq.global,company_name.is.null',
+          userCompanyList ?? [],
+        ),
+      );
+    }
+    if (filter === FeedFilter.FOLLOWING) {
       if (followingIds && followingIds.length > 0) {
         query = query.in('user_id', followingIds);
       } else {
@@ -608,14 +585,19 @@ export class FeedsService {
       query = query.eq('scope', 'company');
       const companyList =
         userCompanyList && userCompanyList.length > 0 ? userCompanyList : [];
-      if (company) {
-        query = query.eq('company_name', company);
-      } else if (companyList.length > 0) {
-        query = query.in('company_name', companyList);
-      }
+      // A member with no space sees no company posts.
+      query = query.in('company_name', company ? [company] : companyList);
     } else if (filter === FeedFilter.GLOBAL) {
       query = query.eq('scope', 'global');
-    } else if (filter === FeedFilter.FOLLOWING) {
+    } else {
+      query = query.or(
+        spaceFilter(
+          'scope.eq.global,company_name.is.null',
+          userCompanyList ?? [],
+        ),
+      );
+    }
+    if (filter === FeedFilter.FOLLOWING) {
       if (followingIds && followingIds.length > 0) {
         query = query.in('creator_id', followingIds);
       } else {
@@ -1152,4 +1134,11 @@ export class FeedsService {
     await this.redis.set(cacheKey, [...prefs.entries()], 900000);
     return prefs;
   }
+}
+
+// Open content, or content in one of the member's spaces.
+function spaceFilter(open: string, spaces: string[]): string {
+  return spaces.length
+    ? `${open},company_name.in.(${spaces.map(filterValue).join(',')})`
+    : open;
 }

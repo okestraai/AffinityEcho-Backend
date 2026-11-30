@@ -432,6 +432,107 @@ export class ReferralController {
     return this.bookmarksService.getUserBookmarks(user.userId);
   }
 
+  // Fixed paths go before :id, which would otherwise catch them.
+  @Get('connections')
+  @ApiOperation({
+    summary: 'Get all connections for current user',
+    description: 'Retrieve sent and received connections',
+  })
+  @ApiQuery({
+    name: 'status',
+    required: false,
+    enum: ['pending', 'accepted', 'rejected', 'all'],
+  })
+  @ApiQuery({
+    name: 'type',
+    required: false,
+    enum: ['sent', 'received', 'all'],
+  })
+  @ApiResponse({
+    status: 200,
+    description: 'Connections retrieved',
+    schema: {
+      example: {
+        success: true,
+        data: {
+          sent: [
+            {
+              id: 'uuid-string',
+              referralPostId: 'uuid-string',
+              status: 'accepted',
+              message: 'Hi! I am interested...',
+              identityRevealed: false,
+              createdAt: '2024-01-01T00:00:00Z',
+              referralPost: {
+                title: 'Can refer for Microsoft',
+                company: 'Microsoft',
+              },
+              otherUser: {
+                username: 'Anonymous User',
+                avatar: '👤',
+              },
+            },
+          ],
+          received: [],
+        },
+      },
+    },
+  })
+  @ApiResponse({ status: 401, description: 'Unauthorized' })
+  async getConnections(
+    @CurrentUser() user: any,
+    @Query('status') status?: string,
+    @Query('type') type?: string,
+  ) {
+    return this.connectionsService.getUserConnections(
+      user.userId,
+      status,
+      type,
+    );
+  }
+
+  @Get('identity-reveals')
+  @ApiOperation({
+    summary: 'Get identity reveal requests',
+    description: 'Get all identity reveal requests for user',
+  })
+  @ApiQuery({
+    name: 'status',
+    required: false,
+    enum: ['pending', 'accepted', 'rejected', 'all'],
+  })
+  @ApiResponse({
+    status: 200,
+    description: 'Requests retrieved',
+    schema: {
+      example: {
+        success: true,
+        data: [
+          {
+            id: 'uuid-string',
+            connectionId: 'uuid-string',
+            requesterId: 'uuid-string',
+            responderId: 'uuid-string',
+            status: 'pending',
+            requesterMessage: "I'd like to continue...",
+            createdAt: '2024-01-01T00:00:00Z',
+            requester: {
+              username: 'Anonymous User',
+              avatar: '👤',
+            },
+          },
+        ],
+      },
+    },
+  })
+  @ApiResponse({ status: 401, description: 'Unauthorized' })
+  async getIdentityReveals(
+    @CurrentUser() user: any,
+    @Query('status') status?: string,
+  ) {
+    return this.identityRevealService.getUserReveals(user.userId, status);
+  }
+
   @Get(':id')
   @ApiOperation({
     summary: 'Get single referral post',
@@ -856,64 +957,6 @@ export class ReferralController {
 
   // ========== CONNECTIONS ==========
 
-  @Get('connections')
-  @ApiOperation({
-    summary: 'Get all connections for current user',
-    description: 'Retrieve sent and received connections',
-  })
-  @ApiQuery({
-    name: 'status',
-    required: false,
-    enum: ['pending', 'accepted', 'rejected', 'all'],
-  })
-  @ApiQuery({
-    name: 'type',
-    required: false,
-    enum: ['sent', 'received', 'all'],
-  })
-  @ApiResponse({
-    status: 200,
-    description: 'Connections retrieved',
-    schema: {
-      example: {
-        success: true,
-        data: {
-          sent: [
-            {
-              id: 'uuid-string',
-              referralPostId: 'uuid-string',
-              status: 'accepted',
-              message: 'Hi! I am interested...',
-              identityRevealed: false,
-              createdAt: '2024-01-01T00:00:00Z',
-              referralPost: {
-                title: 'Can refer for Microsoft',
-                company: 'Microsoft',
-              },
-              otherUser: {
-                username: 'Anonymous User',
-                avatar: '👤',
-              },
-            },
-          ],
-          received: [],
-        },
-      },
-    },
-  })
-  @ApiResponse({ status: 401, description: 'Unauthorized' })
-  async getConnections(
-    @CurrentUser() user: any,
-    @Query('status') status?: string,
-    @Query('type') type?: string,
-  ) {
-    return this.connectionsService.getUserConnections(
-      user.userId,
-      status,
-      type,
-    );
-  }
-
   @Get('connections/:connectionId')
   @ApiOperation({
     summary: 'Get single connection',
@@ -1136,48 +1179,6 @@ export class ReferralController {
   }
 
   // ========== IDENTITY REVEALS ==========
-
-  @Get('identity-reveals')
-  @ApiOperation({
-    summary: 'Get identity reveal requests',
-    description: 'Get all identity reveal requests for user',
-  })
-  @ApiQuery({
-    name: 'status',
-    required: false,
-    enum: ['pending', 'accepted', 'rejected', 'all'],
-  })
-  @ApiResponse({
-    status: 200,
-    description: 'Requests retrieved',
-    schema: {
-      example: {
-        success: true,
-        data: [
-          {
-            id: 'uuid-string',
-            connectionId: 'uuid-string',
-            requesterId: 'uuid-string',
-            responderId: 'uuid-string',
-            status: 'pending',
-            requesterMessage: "I'd like to continue...",
-            createdAt: '2024-01-01T00:00:00Z',
-            requester: {
-              username: 'Anonymous User',
-              avatar: '👤',
-            },
-          },
-        ],
-      },
-    },
-  })
-  @ApiResponse({ status: 401, description: 'Unauthorized' })
-  async getIdentityReveals(
-    @CurrentUser() user: any,
-    @Query('status') status?: string,
-  ) {
-    return this.identityRevealService.getUserReveals(user.userId, status);
-  }
 
   @Post('connections/:connectionId/reveal-identity')
   @ApiOperation({

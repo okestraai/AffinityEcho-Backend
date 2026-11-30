@@ -7,6 +7,15 @@ jest.mock('../../common/utils/logger.util', () => ({
   },
 }));
 
+jest.mock('../../database/supabase.client', () => ({
+  supabaseAdmin: () => ({
+    from: () => require('../helpers/mock-supabase').createMockQueryChain({
+      data: { id: 'user-123', is_suspended: false, is_deleted: false },
+      error: null,
+    }),
+  }),
+}));
+
 import { UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';

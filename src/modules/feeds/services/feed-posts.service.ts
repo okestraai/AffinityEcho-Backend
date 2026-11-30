@@ -1,3 +1,4 @@
+import { canSeeActivity } from '../../../common/utils/activity-access';
 import {
   Injectable,
   NotFoundException,
@@ -18,6 +19,8 @@ import { MSG } from '../../../common/constants/messages';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 
+import { SpacesService } from '../../spaces/spaces.service';
+import { filterValue } from '../../../database/query-builder';
 @Injectable()
 export class FeedPostsService {
   private admin;
@@ -31,6 +34,7 @@ export class FeedPostsService {
     private notificationsService: NotificationsService,
     private contentSafety: ContentSafetyService,
     @InjectQueue('moderation') private moderationQueue: Queue,
+    private spaces: SpacesService,
   ) {
     this.admin = supabaseAdmin(config);
   }
@@ -47,23 +51,14 @@ export class FeedPostsService {
         tags: dto.tags || [],
       };
 
-      // Stamp company_name on company-scoped posts
-      if (insertData.visibility === 'company') {
-        const { data: userProfile } = await this.admin
-          .from('user_profiles')
-          .select('company_encrypted')
-          .eq('id', userId)
-          .single();
-
-        if (userProfile?.company_encrypted) {
-          try {
-            insertData.company_name = this.encryption.decrypt(
-              userProfile.company_encrypted,
-            );
-          } catch (e) {
-            logger.warn('Failed to decrypt company for post stamp', { userId });
-          }
-        }
+      // The space comes from the server's view of the member.
+      if (dto.audience || insertData.visibility === 'company') {
+        const viewer = await this.spaces.forUser(userId);
+        const space = dto.audience
+          ? this.spaces.audienceSpace(viewer, dto.audience)
+          : viewer.company;
+        if (dto.audience) insertData.visibility = space ? 'company' : 'global';
+        if (space) insertData.company_name = space;
       }
 
       const { data: post, error } = await this.admin
@@ -138,7 +133,11 @@ export class FeedPostsService {
         message: MSG.FEED.POST_CREATED,
       };
     } catch (error) {
-      if (error instanceof BadRequestException) throw error;
+      if (
+        error instanceof BadRequestException ||
+        error instanceof ForbiddenException
+      )
+        throw error;
       logger.error('Unexpected error creating post', { error });
       throw new BadRequestException(MSG.FEED.CREATE_FAILED);
     }
@@ -214,6 +213,20 @@ export class FeedPostsService {
         throw new NotFoundException(MSG.FEED.POST_NOT_FOUND);
       }
 
+      // Company and Students posts are only for members of that space.
+      if (post.user_id !== userId) {
+        const viewer = await this.spaces.forUser(userId);
+        this.spaces.assertCanSee(
+          viewer,
+          userId,
+          {
+            company_name: post.company_name,
+            scope: post.visibility === 'company' ? 'local' : 'global',
+          },
+          'post.view',
+        );
+      }
+
       // Track view (fire-and-forget)
       this.trackView(postId, userId).catch(() => {});
 
@@ -268,10 +281,28 @@ export class FeedPostsService {
         },
       };
     } catch (error) {
-      if (error instanceof NotFoundException) throw error;
+      if (
+        error instanceof NotFoundException ||
+        error instanceof ForbiddenException
+      )
+        throw error;
       logger.error(MSG.FEED.POST_FAILED, { error });
       throw new BadRequestException(MSG.FEED.POST_FAILED);
     }
+  }
+
+  // Someone else's profile shows their company and Students posts only to members of that space.
+  private async visibleToViewer(
+    authorId: string,
+    viewerId?: string,
+  ): Promise<string | null> {
+    if (!viewerId || viewerId === authorId) return null;
+    const viewer = await this.spaces.forUser(viewerId);
+    if (viewer.isStaff) return null;
+    const spaces = viewer.spaces.map(filterValue).join(',');
+    return spaces
+      ? `visibility.neq.company,company_name.in.(${spaces})`
+      : 'visibility.neq.company';
   }
 
   async getUserPosts(
@@ -285,11 +316,15 @@ export class FeedPostsService {
     const offset = (page - 1) * limit;
 
     try {
-      const {
-        data: posts,
-        error,
-        count,
-      } = await this.admin
+      if (!(await canSeeActivity(this.admin, userId, requestingUserId))) {
+        return {
+          success: true,
+          data: [],
+          pagination: { page, limit, total: 0, hasMore: false },
+        };
+      }
+      const onlyVisible = await this.visibleToViewer(userId, requestingUserId);
+      let postsQuery = this.admin
         .from('feed_posts')
         .select(
           `
@@ -311,6 +346,8 @@ export class FeedPostsService {
         .or('is_hidden.is.null,is_hidden.eq.false')
         .order('created_at', { ascending: false })
         .range(offset, offset + limit - 1);
+      if (onlyVisible) postsQuery = postsQuery.or(onlyVisible);
+      const { data: posts, error, count } = await postsQuery;
 
       if (error) {
         logger.error('Failed to fetch user posts', { error });

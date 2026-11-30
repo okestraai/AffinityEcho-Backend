@@ -264,6 +264,21 @@ describe('NookMessagesService', () => {
   });
 
   describe('createMessage', () => {
+    it('adds a non-member as a member before posting', async () => {
+      const nook = { id: nookId, is_active: true, is_locked: false, expires_at: futureDate, messages_count: 0, members_count: 1 };
+      const memberInsert = createMockQueryChain({ data: null, error: { code: '42P01', message: 'boom' } });
+      mockClient.from
+        .mockReturnValueOnce(createMockQueryChain({ data: nook, error: null }))
+        .mockReturnValueOnce(createMockQueryChain({ data: null, error: null })) // not a member
+        .mockReturnValueOnce(memberInsert);
+      await expect(
+        service.createMessage(nookId, { content: 'hi' } as any, userId),
+      ).rejects.toThrow(BadRequestException);
+      expect(memberInsert.insert).toHaveBeenCalledWith([
+        expect.objectContaining({ nook_id: nookId, user_id: userId }),
+      ]);
+    });
+
     const nookId = 'nook-001';
     const userId = 'user-001';
     const futureDate = new Date(Date.now() + 86400000).toISOString();
@@ -300,6 +315,7 @@ describe('NookMessagesService', () => {
 
       mockClient.from
         .mockReturnValueOnce(nookChain) // nook check
+        .mockReturnValueOnce(createMockQueryChain({ data: { id: 'member-1' }, error: null })) // already a member
         .mockReturnValueOnce(insertChain) // insert message
         .mockReturnValueOnce(recentCountChain) // count recent messages
         .mockReturnValueOnce(updateChain); // update nook stats
@@ -445,6 +461,7 @@ describe('NookMessagesService', () => {
 
       mockClient.from
         .mockReturnValueOnce(nookChain)
+        .mockReturnValueOnce(createMockQueryChain({ data: { id: 'member-1' }, error: null })) // already a member
         .mockReturnValueOnce(parentCheckChain)
         .mockReturnValueOnce(insertChain)
         .mockReturnValueOnce(recentCountChain)
@@ -491,6 +508,7 @@ describe('NookMessagesService', () => {
 
       mockClient.from
         .mockReturnValueOnce(nookChain)
+        .mockReturnValueOnce(createMockQueryChain({ data: { id: 'member-1' }, error: null })) // already a member
         .mockReturnValueOnce(insertChain)
         .mockReturnValueOnce(recentCountChain)
         .mockReturnValueOnce(updateChain);
@@ -534,6 +552,7 @@ describe('NookMessagesService', () => {
 
       mockClient.from
         .mockReturnValueOnce(nookChain)
+        .mockReturnValueOnce(createMockQueryChain({ data: { id: 'member-1' }, error: null })) // already a member
         .mockReturnValueOnce(insertChain)
         .mockReturnValueOnce(recentCountChain)
         .mockReturnValueOnce(updateChain);

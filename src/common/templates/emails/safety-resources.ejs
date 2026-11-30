@@ -43,6 +43,7 @@
             <tr><td style="background-color: #eff6ff; border: 1px solid #bfdbfe; padding: 20px; border-radius: 8px; border-left: 4px solid #3b82f6;" bgcolor="#eff6ff">
                 <p style="margin: 0 0 15px; color: #1e40af; font-weight: 600; font-size: 18px;">Crisis Resources</p>
 
+                <% if (typeof isUS !== 'undefined' && isUS) { %>
                 <p style="margin: 0 0 8px; color: #1e3a5f;">
                     <strong>988 Suicide &amp; Crisis Lifeline</strong><br>
                     Call or text <strong>988</strong> (available 24/7)
@@ -55,6 +56,20 @@
                     <strong>National Alliance on Mental Illness (NAMI)</strong><br>
                     Call <strong>1-800-950-NAMI (6264)</strong>
                 </p>
+                <% } else { %>
+                <p style="margin: 0 0 8px; color: #1e3a5f;">
+                    <strong>In an emergency</strong><br>
+                    Call your local emergency number
+                </p>
+                <p style="margin: 0 0 8px; color: #1e3a5f;">
+                    <strong>Find A Helpline</strong><br>
+                    <a href="https://findahelpline.com" style="color: #3b82f6;">Free, confidential helplines in your country</a>
+                </p>
+                <p style="margin: 0 0 8px; color: #1e3a5f;">
+                    <strong>Befrienders Worldwide</strong><br>
+                    <a href="https://befrienders.org" style="color: #3b82f6;">Emotional support centres around the world</a>
+                </p>
+                <% } %>
                 <p style="margin: 0; color: #1e3a5f;">
                     <strong>International Association for Suicide Prevention</strong><br>
                     <a href="https://www.iasp.info/resources/Crisis_Centres/" style="color: #3b82f6;">Find a crisis center near you</a>
@@ -76,7 +91,7 @@
         <tr><td style="background-color: #f9fafb; padding: 20px; text-align: center; border-top: 1px solid #e5e7eb;" bgcolor="#f9fafb">
             <p style="margin: 0 0 8px; color: #9ca3af; font-size: 14px;">You're receiving this because we want to make sure you have access to support resources.</p>
             <p style="margin: 0; font-size: 12px; color: #9ca3af;">Need help? Contact us at <a href="mailto:<%= supportEmail %>" style="color: #4f46e5;"><%= supportEmail %></a></p>
-            <p style="margin: 12px 0 0; font-size: 12px; color: #9ca3af;">&copy; 2025 AffinityEcho. Building stronger professionals together.</p>
+            <p style="margin: 12px 0 0; font-size: 12px; color: #9ca3af;">&copy; <%= new Date().getFullYear() %> AffinityEcho. A safe space for every conversation.</p>
         </td></tr>
     </table>
     </td></tr>

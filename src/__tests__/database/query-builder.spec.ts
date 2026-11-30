@@ -219,6 +219,15 @@ describe('QueryChain', () => {
       expect(result.data).toEqual({ id: '1', name: 'updated' });
     });
 
+    it('returns one row or null for maybeSingle, as a select does', async () => {
+      const one = createMockPool([{ id: '1' }]);
+      const found = await new QueryChain(one.pool as any, 'users').update({ name: 'x' }).eq('id', '1').select('*').maybeSingle();
+      expect(found.data).toEqual({ id: '1' });
+      const none = createMockPool([]);
+      const missing = await new QueryChain(none.pool as any, 'users').update({ name: 'x' }).eq('id', '2').select('*').maybeSingle();
+      expect(missing.data).toBeNull();
+    });
+
     it('should handle empty update data', async () => {
       const { pool } = createMockPool([]);
       const result = await new QueryChain(pool as any, 'users').update({});
@@ -382,6 +391,29 @@ describe('QueryChain', () => {
       await new QueryChain(pool as any, 't').select('*').eq('user_profile.has_completed_onboarding', true);
       // Should not crash — dot filters are skipped
       expect(pool.query).toHaveBeenCalled();
+    });
+  });
+
+  describe('optional or() limits', () => {
+    it('adds no clause when there is no limit', async () => {
+      const { pool } = createMockPool([]);
+      await new QueryChain(pool as any, 't').select('*').eq('user_id', 'u1').or(undefined).or(null).or('');
+      const sql = pool.query.mock.calls[0][0] as string;
+      expect(sql).not.toContain(' OR ');
+      expect(sql).not.toContain('()');
+    });
+
+    it('builds the space and anonymous limits used on profiles and bookmarks', async () => {
+      const { pool } = createMockPool([]);
+      await new QueryChain(pool as any, 't')
+        .select('*')
+        .or('visibility.neq.company,company_name.in.("Acme","Students")')
+        .or('scope.eq.global,company_name.is.null,company_name.in.("Acme")')
+        .or('is_anonymous.is.null,is_anonymous.eq.false');
+      const sql = pool.query.mock.calls[0][0] as string;
+      expect(sql).toContain(`"visibility" != 'company' OR "company_name" IN ('Acme', 'Students')`);
+      expect(sql).toContain(`"company_name" IS NULL`);
+      expect(sql).toContain(`"is_anonymous" IS NULL OR "is_anonymous" = 'false'`);
     });
   });
 

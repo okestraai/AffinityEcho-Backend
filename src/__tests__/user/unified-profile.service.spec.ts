@@ -12,7 +12,7 @@ jest.mock('../../common/utils/logger.util', () => ({
   },
 }));
 
-import { NotFoundException } from '@nestjs/common';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { UnifiedProfileService } from '../../modules/user/services/unified-profile.service';
 import { supabaseAdmin } from '../../database/supabase.client';
 import {
@@ -20,6 +20,17 @@ import {
   createMockQueryChain,
   createMockConfigService,
 } from '../helpers/mock-supabase';
+
+const mockCompanies = {
+  resolve: jest.fn(async (name: string) => ({
+    name,
+    columns: {
+      company_encrypted: 'enc_' + name,
+      company_type: 'static',
+      company_key: null,
+    },
+  })),
+};
 
 describe('UnifiedProfileService', () => {
   let service: UnifiedProfileService;
@@ -37,6 +48,7 @@ describe('UnifiedProfileService', () => {
     service = new UnifiedProfileService(
       createMockConfigService() as any,
       mockEncryption,
+      mockCompanies as any,
     );
   });
 
@@ -179,7 +191,11 @@ describe('UnifiedProfileService', () => {
         data: { id: 'u1', username: 'NewUser', avatar: '🔥', bio: 'new bio' },
         error: null,
       });
-      const countChain = createMockQueryChain({ data: null, error: null, count: 0 });
+      const countChain = createMockQueryChain({
+        data: null,
+        error: null,
+        count: 0,
+      });
 
       mockClient.from
         .mockReturnValueOnce(updateChain)
@@ -195,7 +211,12 @@ describe('UnifiedProfileService', () => {
     it('should encrypt first_name and last_name in basic section', async () => {
       const updateChain = createMockQueryChain({ data: null, error: null });
       const profileChain = createMockQueryChain({
-        data: { id: 'u1', username: 'User1', first_name_encrypted: 'enc_Jane', last_name_encrypted: 'enc_Doe' },
+        data: {
+          id: 'u1',
+          username: 'User1',
+          first_name_encrypted: 'enc_Jane',
+          last_name_encrypted: 'enc_Doe',
+        },
         error: null,
       });
 
@@ -204,7 +225,13 @@ describe('UnifiedProfileService', () => {
         .mockReturnValueOnce(profileChain);
 
       const result = await service.updateProfile('u1', {
-        basic: { first_name: 'Jane', last_name: 'Doe', location: 'NYC', years_experience: 5, skills: ['Python'] },
+        basic: {
+          first_name: 'Jane',
+          last_name: 'Doe',
+          location: 'NYC',
+          years_experience: 5,
+          skills: ['Python'],
+        },
       } as any);
       expect(result.success).toBe(true);
     });
@@ -243,7 +270,10 @@ describe('UnifiedProfileService', () => {
         data: { company_encrypted: 'enc_OldCo', company_alumni_encrypted: [] },
         error: null,
       });
-      const deleteTokensChain = createMockQueryChain({ data: null, error: null });
+      const deleteTokensChain = createMockQueryChain({
+        data: null,
+        error: null,
+      });
       const updateChain = createMockQueryChain({ data: null, error: null });
       const profileChain = createMockQueryChain({
         data: { id: 'u1', username: 'User1', company_encrypted: 'enc_NewCo' },
@@ -265,7 +295,12 @@ describe('UnifiedProfileService', () => {
     it('should update mentee section fields', async () => {
       const updateChain = createMockQueryChain({ data: null, error: null });
       const profileChain = createMockQueryChain({
-        data: { id: 'u1', username: 'User1', is_active_mentee: true, mentee_bio: 'learning' },
+        data: {
+          id: 'u1',
+          username: 'User1',
+          is_active_mentee: true,
+          mentee_bio: 'learning',
+        },
         error: null,
       });
 
@@ -291,16 +326,24 @@ describe('UnifiedProfileService', () => {
     });
 
     it('should throw BadRequestException if username taken', async () => {
-      const existingUserChain = createMockQueryChain({ data: { id: 'other-u' }, error: null });
+      const existingUserChain = createMockQueryChain({
+        data: { id: 'other-u' },
+        error: null,
+      });
       mockClient.from.mockReturnValueOnce(existingUserChain);
 
       await expect(
-        service.updateProfile('u1', { basic: { username: 'takenName' } } as any),
+        service.updateProfile('u1', {
+          basic: { username: 'takenName' },
+        } as any),
       ).rejects.toThrow();
     });
 
     it('should throw on update error', async () => {
-      const updateChain = createMockQueryChain({ data: null, error: { message: 'fail' } });
+      const updateChain = createMockQueryChain({
+        data: null,
+        error: { message: 'fail' },
+      });
       mockClient.from.mockReturnValueOnce(updateChain);
 
       await expect(
@@ -311,10 +354,18 @@ describe('UnifiedProfileService', () => {
     it('should encrypt identity fields', async () => {
       const updateChain = createMockQueryChain({ data: null, error: null });
       const profileChain = createMockQueryChain({
-        data: { id: 'u1', username: 'User1', career_level_encrypted: 'enc_senior' },
+        data: {
+          id: 'u1',
+          username: 'User1',
+          career_level_encrypted: 'enc_senior',
+        },
         error: null,
       });
-      const countChain = createMockQueryChain({ data: null, error: null, count: 0 });
+      const countChain = createMockQueryChain({
+        data: null,
+        error: null,
+        count: 0,
+      });
 
       mockClient.from
         .mockReturnValueOnce(updateChain)
@@ -322,7 +373,12 @@ describe('UnifiedProfileService', () => {
         .mockReturnValue(countChain);
 
       const result = await service.updateProfile('u1', {
-        identity: { career_level: 'senior', race: 'x', gender: 'y', affinity_tags: ['a'] },
+        identity: {
+          career_level: 'senior',
+          race: 'x',
+          gender: 'y',
+          affinity_tags: ['a'],
+        },
       } as any);
       expect(result.success).toBe(true);
     });
@@ -333,7 +389,11 @@ describe('UnifiedProfileService', () => {
         data: { id: 'u1', username: 'User1', mentor_bio: 'expert mentor' },
         error: null,
       });
-      const countChain = createMockQueryChain({ data: null, error: null, count: 0 });
+      const countChain = createMockQueryChain({
+        data: null,
+        error: null,
+        count: 0,
+      });
 
       mockClient.from
         .mockReturnValueOnce(updateChain)
@@ -344,6 +404,158 @@ describe('UnifiedProfileService', () => {
         mentor: { mentor_bio: 'expert mentor', expertise: ['leadership'] },
       } as any);
       expect(result.success).toBe(true);
+    });
+  });
+
+  describe('answerStudentCheck', () => {
+    it('ends student status on "no", keeping the school as a past school', async () => {
+      const update = createMockQueryChain({ data: [{ id: 'u1' }], error: null });
+      mockClient.from
+        .mockReturnValueOnce(createMockQueryChain({ data: { is_student: true, school_encrypted: 'enc_UNILAG' }, error: null }))
+        .mockReturnValueOnce(update);
+      const result = await service.answerStudentCheck('u1', { stillStudent: false });
+      expect(result.data.is_student).toBe(false);
+      expect(update.update).toHaveBeenCalledWith(
+        expect.objectContaining({ is_student: false, school_alumni_encrypted: 'enc_UNILAG' }),
+      );
+    });
+
+    it('records "yes" and an updated finish year', async () => {
+      const update = createMockQueryChain({ data: null, error: null });
+      mockClient.from
+        .mockReturnValueOnce(createMockQueryChain({ data: { is_student: true }, error: null }))
+        .mockReturnValueOnce(update);
+      await service.answerStudentCheck('u1', { stillStudent: true, expectedGradYear: 2029 });
+      expect(update.update).toHaveBeenCalledWith(
+        expect.objectContaining({ expected_grad_year: 2029, student_status_checked_at: expect.any(String) }),
+      );
+    });
+
+    it('refuses "yes" from a member who is not a student', async () => {
+      mockClient.from.mockReturnValueOnce(createMockQueryChain({ data: { is_student: false }, error: null }));
+      await expect(service.answerStudentCheck('u1', { stillStudent: true })).rejects.toThrow(BadRequestException);
+    });
+  });
+
+  describe('country, school and company rules', () => {
+    // Returns the object passed to the main profile update.
+    const savedUpdate = () => {
+      for (const r of mockClient.from.mock.results) {
+        const calls = r.value.update?.mock?.calls ?? [];
+        if (calls.length) return calls[0][0];
+      }
+      return undefined;
+    };
+    const chain = (data: any) => createMockQueryChain({ data, error: null });
+
+    it('saves the country code', async () => {
+      mockClient.from.mockReturnValue(chain({ id: 'u1' }));
+      await service.updateProfile('u1', {
+        basic: { country_code: 'GB' },
+      } as any);
+      expect(savedUpdate().country_code).toBe('GB');
+    });
+
+    it('keeps the school as a past school when student is turned off', async () => {
+      mockClient.from
+        .mockReturnValueOnce(
+          chain({ is_student: true, school_encrypted: 'enc_Unilag' }),
+        )
+        .mockReturnValue(chain({ id: 'u1' }));
+      await service.updateProfile('u1', {
+        school: { is_student: false },
+      } as any);
+      const saved = savedUpdate();
+      expect(saved.is_student).toBe(false);
+      expect(saved.school_alumni_encrypted).toBe('enc_Unilag');
+      expect(saved.school_encrypted).toBeNull();
+      expect(saved.expected_grad_year).toBeNull();
+    });
+
+    it('needs a school name to turn student on', async () => {
+      mockClient.from.mockReturnValue(
+        chain({ is_student: false, school_encrypted: null }),
+      );
+      await expect(
+        service.updateProfile('u1', { school: { is_student: true } } as any),
+      ).rejects.toThrow('Add your school or university');
+    });
+
+    it('removes the company when the name is empty', async () => {
+      mockClient.from
+        .mockReturnValueOnce(
+          chain({
+            company_encrypted: 'enc_OldCo',
+            company_alumni_encrypted: [],
+          }),
+        )
+        .mockReturnValue(chain({ id: 'u1' }));
+      await service.updateProfile('u1', {
+        company: { company_name: '' },
+      } as any);
+      const saved = savedUpdate();
+      expect(saved.company_encrypted).toBeNull();
+      expect(saved.company_type).toBeNull();
+      expect(saved.company_alumni_encrypted).toEqual([
+        expect.stringContaining('OldCo'),
+      ]);
+    });
+
+    it('sets the company type from the company list', async () => {
+      mockCompanies.resolve.mockResolvedValueOnce({
+        name: 'Dangote',
+        columns: {
+          company_encrypted: 'enc_Dangote',
+          company_type: 'other',
+          company_key: 'k1',
+        },
+      });
+      mockClient.from
+        .mockReturnValueOnce(
+          chain({ company_encrypted: null, company_alumni_encrypted: [] }),
+        )
+        .mockReturnValue(chain({ id: 'u1' }));
+      await service.updateProfile('u1', {
+        company: { company_name: 'dangote' },
+      } as any);
+      expect(savedUpdate()).toEqual(
+        expect.objectContaining({ company_type: 'other', company_key: 'k1' }),
+      );
+    });
+
+    it('does not save a school for someone who is not a student', async () => {
+      mockClient.from
+        .mockReturnValueOnce(
+          chain({ is_student: false, school_encrypted: null }),
+        )
+        .mockReturnValue(chain({ id: 'u1' }));
+      await service.updateProfile('u1', {
+        school: { school_name: 'Unilag' },
+      } as any);
+      expect(savedUpdate()?.school_encrypted).toBeUndefined();
+    });
+
+    it('treats a null company as removing it', async () => {
+      mockClient.from
+        .mockReturnValueOnce(
+          chain({
+            company_encrypted: 'enc_OldCo',
+            company_alumni_encrypted: [],
+          }),
+        )
+        .mockReturnValue(chain({ id: 'u1' }));
+      await service.updateProfile('u1', {
+        company: { company_name: null },
+      } as any);
+      expect(savedUpdate().company_encrypted).toBeNull();
+    });
+
+    it('joins several ethnicities into one value', async () => {
+      mockClient.from.mockReturnValue(chain({ id: 'u1' }));
+      await service.updateProfile('u1', {
+        identity: { ethnicities: ['South Asian', 'White'] },
+      } as any);
+      expect(savedUpdate().race_encrypted).toBe('enc_South Asian, White');
     });
   });
 });

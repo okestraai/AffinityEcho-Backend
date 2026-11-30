@@ -1,4 +1,5 @@
-import { UnauthorizedException, BadRequestException } from '@nestjs/common';
+import { UnauthorizedException,
+  ServiceUnavailableException, BadRequestException } from '@nestjs/common';
 import { AuthService } from '../../modules/auth/services/auth.service';
 import {
   createMockQueryChain,
@@ -165,6 +166,26 @@ describe('AuthService – tokens & profile (refresh, sendOtp, resendOtp, updateP
       );
     });
 
+    it('answers 503, not 401, when the user lookup fails', async () => {
+      mockJwt.verify.mockReturnValue({ sub: 'user-123', email: 'user@example.com' });
+      mockAdminSupabase.client.from.mockReturnValueOnce(
+        createMockQueryChain({ data: null, error: { message: 'db down' } }),
+      );
+      await expect(
+        service.refresh({ refreshToken: 'refresh-token' }),
+      ).rejects.toThrow(ServiceUnavailableException);
+    });
+
+    it('refuses a suspended member', async () => {
+      mockJwt.verify.mockReturnValue({ sub: 'user-123', email: 'user@example.com' });
+      mockAdminSupabase.client.from.mockReturnValueOnce(
+        createMockQueryChain({ data: { id: 'user-123', email: 'user@example.com', is_suspended: true }, error: null }),
+      );
+      await expect(
+        service.refresh({ refreshToken: 'refresh-token' }),
+      ).rejects.toThrow(UnauthorizedException);
+    });
+
     it('should throw UnauthorizedException when user no longer exists', async () => {
       mockJwt.verify.mockReturnValue({
         sub: 'user-123',
@@ -172,12 +193,7 @@ describe('AuthService – tokens & profile (refresh, sendOtp, resendOtp, updateP
       });
 
       // User lookup — not found
-      const userChain = createMockQueryChain({
-        data: null,
-        error: {
-          message: "We couldn't find this account, please check and try again",
-        },
-      });
+      const userChain = createMockQueryChain({ data: null, error: null });
       mockAdminSupabase.client.from.mockReturnValueOnce(userChain);
 
       await expect(service.refresh(dto)).rejects.toThrow(
@@ -282,8 +298,8 @@ describe('AuthService – tokens & profile (refresh, sendOtp, resendOtp, updateP
     });
 
     it('should throw BadRequestException when max attempts reached and cooldown not passed', async () => {
-      (service as any).otpStore.set('user@example.com', {
-        otp: '123456',
+      await (service as any).otpStore.set('user@example.com', {
+        hash: (service as any).otpStore.hash('user@example.com', '123456'),
         expires: Date.now() + 15 * 60 * 1000,
         attempts: 3,
         lastSent: Date.now(),
@@ -295,8 +311,8 @@ describe('AuthService – tokens & profile (refresh, sendOtp, resendOtp, updateP
     });
 
     it('should throw BadRequestException when resend within 30 seconds', async () => {
-      (service as any).otpStore.set('user@example.com', {
-        otp: '123456',
+      await (service as any).otpStore.set('user@example.com', {
+        hash: (service as any).otpStore.hash('user@example.com', '123456'),
         expires: Date.now() + 15 * 60 * 1000,
         attempts: 1,
         lastSent: Date.now(),

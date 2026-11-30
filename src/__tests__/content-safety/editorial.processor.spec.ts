@@ -610,6 +610,7 @@ describe('EditorialProcessor', () => {
       expect(mockEmailService.sendSafetyResourcesEmail).toHaveBeenCalledWith(
         'user@test.com',
         'saduser',
+        undefined,
       );
     });
   });

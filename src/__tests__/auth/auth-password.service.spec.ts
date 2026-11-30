@@ -153,9 +153,9 @@ describe('AuthService – password', () => {
       otp: '654321',
     };
 
-    beforeEach(() => {
-      (service as any).otpStore.set('user@example.com', {
-        otp: '654321',
+    beforeEach(async () => {
+      await (service as any).otpStore.set('user@example.com', {
+        hash: (service as any).otpStore.hash('user@example.com', '654321'),
         expires: Date.now() + 15 * 60 * 1000,
         attempts: 1,
         lastSent: Date.now(),
@@ -185,6 +185,47 @@ describe('AuthService – password', () => {
         }),
       );
       expect(bcrypt.hash).toHaveBeenCalledWith('NewStrongPass1!', 12);
+    });
+
+    it('accepts a reset code only once, even for two requests at the same time', async () => {
+      mockAdminSupabase.client.from.mockImplementation(() =>
+        createMockQueryChain({
+          data: { id: 'user-123', username: 'u' },
+          error: null,
+        }),
+      );
+      const results = await Promise.allSettled([
+        service.resetPasswordWithOtp(dto),
+        service.resetPasswordWithOtp(dto),
+      ]);
+      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    });
+
+    it('keeps a pending reset code when someone asks to resend a sign-up code', async () => {
+      mockAdminSupabase.client.from.mockImplementation(() =>
+        createMockQueryChain({
+          data: { id: 'user-123', username: 'u', email_confirmed_at: null },
+          error: null,
+        }),
+      );
+      await service.resendOtp({ email: 'user@example.com' } as any);
+      await expect(service.resetPasswordWithOtp(dto)).resolves.toEqual(
+        expect.objectContaining({
+          message: expect.stringContaining('reset successfully'),
+        }),
+      );
+    });
+
+    it('does not accept a reset code as a sign-up code', async () => {
+      mockAdminSupabase.client.from.mockImplementation(() =>
+        createMockQueryChain({
+          data: { id: 'user-123', username: 'u' },
+          error: null,
+        }),
+      );
+      await expect(
+        service.verifyOtp('user@example.com', '654321'),
+      ).rejects.toThrow();
     });
 
     it('should throw BadRequestException for wrong OTP', async () => {
@@ -218,7 +259,12 @@ describe('AuthService – password', () => {
       mockAdminSupabase.client.from.mockReturnValueOnce(updateChain);
 
       await service.resetPasswordWithOtp(dto);
-      expect((service as any).otpStore.has('user@example.com')).toBe(false);
+      expect(
+        await (service as any).otpStore.get(
+          'user@example.com',
+          'password_reset',
+        ),
+      ).toBeNull();
     });
 
     describe('wrong codes', () => {
@@ -244,8 +290,9 @@ describe('AuthService – password', () => {
       it('lets the person try again after the wait', async () => {
         for (let i = 0; i < 3; i++) await guess('000000').catch(() => {});
         now += 5 * 60 * 1000 + 1000;
-        (service as any).otpStore.get('user@example.com').expires =
-          now + 60_000;
+        (service as any).otpStore.local.get(
+          'password_reset:user@example.com',
+        ).expires = now + 60_000;
         mockAdminSupabase.client.from
           .mockReturnValueOnce(
             createMockQueryChain({
@@ -266,13 +313,15 @@ describe('AuthService – password', () => {
       it('never locks the email for a day, so a stranger cannot block a reset', async () => {
         for (let i = 0; i < 12; i++) {
           if (i > 0 && i % 3 === 0) now += 5 * 60 * 1000 + 1000;
-          (service as any).otpStore.get('user@example.com').expires =
-            now + 60_000;
+          (service as any).otpStore.local.get(
+            'password_reset:user@example.com',
+          ).expires = now + 60_000;
           await guess('000000').catch(() => {});
         }
         now += 5 * 60 * 1000 + 1000;
-        (service as any).otpStore.get('user@example.com').expires =
-          now + 60_000;
+        (service as any).otpStore.local.get(
+          'password_reset:user@example.com',
+        ).expires = now + 60_000;
         mockAdminSupabase.client.from
           .mockReturnValueOnce(
             createMockQueryChain({
@@ -291,10 +340,15 @@ describe('AuthService – password', () => {
       });
 
       it('does not count a guess when no code is waiting', async () => {
-        const waiting = (service as any).otpStore.get('user@example.com');
-        (service as any).otpStore.clear();
+        const waiting = (service as any).otpStore.local.get(
+          'password_reset:user@example.com',
+        );
+        (service as any).otpStore.local.clear();
         for (let i = 0; i < 5; i++) await guess('000000').catch(() => {});
-        (service as any).otpStore.set('user@example.com', waiting);
+        (service as any).otpStore.local.set(
+          'password_reset:user@example.com',
+          waiting,
+        );
         mockAdminSupabase.client.from
           .mockReturnValueOnce(
             createMockQueryChain({

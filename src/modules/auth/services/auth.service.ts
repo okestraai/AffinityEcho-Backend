@@ -5,6 +5,8 @@ import {
   ConflictException,
   InternalServerErrorException,
   Optional,
+  ServiceUnavailableException,
+  HttpException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
@@ -22,27 +24,29 @@ import { ResetPasswordWithOtpDto } from '../dto/reset-password.dto';
 import { RefreshTokenDto } from '../dto/password.dto';
 import { OnboardingDataDto } from '../dto/onboarding.dto';
 import logger from '../../../common/utils/logger.util';
+import { trackServerEvent } from '../../analytics/server-events';
 import { UserProfileResponse } from '../interfaces/user-profile.interface';
 import { OnboardingService } from './onboarding.service';
 import { MSG } from '../../../common/constants/messages';
-import { timingSafeEqual } from 'crypto';
 import { RedisService } from '../../../common/services/redis.service';
 import { AttemptCounter } from '../../../common/utils/attempt-counter';
+import { OtpStore, OtpType, newOtp } from '../../../common/utils/otp-store';
+import { SendCodeDto, VerifyCodeDto } from '../dto/code-login.dto';
+
+// Email sign-in codes: valid 10 minutes, 5 tries each, and 3 sends every 5 minutes.
+const LOGIN_CODE_TTL_MS = 10 * 60 * 1000;
+const LOGIN_CODE_MAX_TRIES = 5;
+const LOGIN_CODE_MAX_SENDS = 3;
+const LOGIN_CODE_SEND_WINDOW_MS = 5 * 60 * 1000;
+const LOGIN_CODE_TRIES_PER_HOUR = 15;
+const LOGIN_CODE_TRIES_PER_DAY = 40;
+import { splitEthnicities } from '../../../common/constants/onboarding-options';
 
 @Injectable()
 export class AuthService {
   private admin;
-  // UPDATE THIS TYPE DEFINITION
-  private otpStore: Map<
-    string,
-    {
-      otp: string;
-      expires: number;
-      attempts: number;
-      lastSent: number;
-      type?: string; // ADD THIS - make it optional
-    }
-  >;
+  // Email codes, kept in Redis so every server sees them.
+  private otpStore: OtpStore;
   private readonly MAX_OTP_ATTEMPTS = 3;
   private readonly OTP_COOLDOWN_MS = 5 * 60 * 1000; // 5 minutes
   // Wrong guesses per email, kept apart from the code so a new code doesn't reset them.
@@ -57,7 +61,7 @@ export class AuthService {
     @Optional() redis?: RedisService,
   ) {
     this.admin = supabaseAdmin(config);
-    this.otpStore = new Map();
+    this.otpStore = new OtpStore(config.get<string>('JWT_SECRET') ?? '', redis);
     this.otpGuesses = new AttemptCounter(redis);
   }
 
@@ -114,11 +118,11 @@ export class AuthService {
   private async storeOtp(
     email: string,
     otp: string,
-    type: 'signup' | 'password_reset' = 'signup',
+    type: OtpType = 'signup',
   ): Promise<void> {
     const now = Date.now();
-    this.otpStore.set(email.toLowerCase(), {
-      otp,
+    await this.otpStore.set(email, {
+      hash: this.otpStore.hash(email, otp),
       expires: now + 15 * 60 * 1000,
       attempts: 1,
       lastSent: now,
@@ -126,18 +130,12 @@ export class AuthService {
     });
   }
 
-  // ──────────────────────────────────────────────────────────────
-  // FIXED: VERIFY OTP (only delete on success)
-  // ──────────────────────────────────────────────────────────────
+  // A sign-up code is used up when it matches.
   private async verifyStoredOtp(
     email: string,
     token: string,
   ): Promise<boolean> {
-    const isValid = await this.checkOtp(email.toLowerCase(), token);
-    if (isValid) {
-      this.otpStore.delete(email.toLowerCase());
-    }
-    return isValid;
+    return this.checkOtp(email, token, 'signup');
   }
 
   // 3 wrong codes, then a 5-minute wait. No daily cap: the key is an email anyone can type, so a
@@ -145,19 +143,22 @@ export class AuthService {
   private async checkOtp(
     key: string,
     token: string,
-    type?: string,
+    type: OtpType,
+    maxAttempts = this.MAX_OTP_ATTEMPTS,
   ): Promise<boolean> {
+    key = key.toLowerCase();
     const now = Date.now();
-    const stored = this.otpStore.get(key);
+    const stored = await this.otpStore.get(key, type);
     const live = !!stored && stored.expires >= now;
-    const burstKey = `otp:burst:${key}`;
+    const burstKey =
+      type === 'login' ? `otp:burst:login:${key}` : `otp:burst:${key}`;
     // Only a real guess at a live code counts; it is counted before the check.
     if (live) {
       const tryNumber = await this.otpGuesses.bump(
         burstKey,
         this.OTP_COOLDOWN_MS,
       );
-      if (tryNumber > this.MAX_OTP_ATTEMPTS) {
+      if (tryNumber > maxAttempts) {
         const { msLeft } = await this.otpGuesses.count(burstKey);
         const minutes = Math.max(1, Math.ceil(msLeft / 60_000));
         throw new BadRequestException(
@@ -166,19 +167,234 @@ export class AuthService {
       }
     }
 
-    const given = Buffer.from(String(token ?? ''));
-    const expected = Buffer.from(stored?.otp ?? '');
-    const matches =
-      live &&
-      (type === undefined || stored.type === type) &&
-      given.length === expected.length &&
-      timingSafeEqual(given, expected);
+    // Taking the code removes it in the same step, so two requests can't both use it.
+    const matches = live && (await this.otpStore.take(key, type, token));
 
     if (matches) {
       await this.otpGuesses.clear(burstKey);
       return true;
     }
     return false;
+  }
+
+  // ── EMAIL CODE SIGN-IN ─────────────────────────────────────────
+  // The same reply whether or not the email has an account, so the route can't be used to find members.
+  async sendLoginCode(dto: SendCodeDto) {
+    const email = dto.email.toLowerCase();
+    const reply = {
+      message: 'If this email can sign in, a code is on its way.',
+    };
+
+    const sends = await this.otpGuesses.bump(
+      `otp:send:login:${email}`,
+      LOGIN_CODE_SEND_WINDOW_MS,
+    );
+    if (sends > LOGIN_CODE_MAX_SENDS) {
+      const { msLeft } = await this.otpGuesses.count(`otp:send:login:${email}`);
+      const minutes = Math.max(1, Math.ceil(msLeft / 60_000));
+      throw new BadRequestException(
+        `Too many codes. Try again in ${minutes} minute(s).`,
+      );
+    }
+
+    // Counted for every request, so the number never says whether the email has an account.
+    if (dto.eventSlug)
+      trackServerEvent('event_otp_requested', null, { slug: dto.eventSlug });
+
+    const { data: profile } = await this.admin
+      .from('user_profiles')
+      .select('username, is_suspended, is_deleted')
+      .eq('email', email)
+      .maybeSingle();
+    // Suspended and deleted accounts get the same reply and no code.
+    if (profile?.is_suspended || profile?.is_deleted) return reply;
+    // The sign-in screen only serves existing accounts; the reply doesn't say which.
+    if (!profile && dto.existingOnly) return reply;
+
+    const now = Date.now();
+    const code = newOtp();
+    // The code is stored before the email goes out, so it always works once it arrives.
+    const sending = this.otpStore
+      .set(email, {
+        hash: this.otpStore.hash(email, code),
+        expires: now + LOGIN_CODE_TTL_MS,
+        attempts: 0,
+        lastSent: now,
+        type: 'login',
+      })
+      .then(() =>
+        this.emailService.sendSignInCodeEmail(
+          email,
+          code,
+          profile?.username || 'there',
+        ),
+      );
+    // On the sign-in screen nothing past the account lookup is awaited, so a known email
+    // answers exactly like an unknown one.
+    if (dto.existingOnly) {
+      sending.catch((error) =>
+        logger.error('Could not send a sign-in code', { error }),
+      );
+      return reply;
+    }
+    try {
+      await sending;
+    } catch (error) {
+      logger.error('Could not send a sign-in code', { error });
+      throw new InternalServerErrorException(
+        "We couldn't send the email. Try again.",
+      );
+    }
+    return reply;
+  }
+
+  // A right code signs the member in; a new email gets an account with no password.
+  async verifyLoginCode(dto: VerifyCodeDto) {
+    const email = dto.email.toLowerCase();
+    // Caps over longer windows, which a new code doesn't reset, so codes can't be guessed over time.
+    for (const [key, windowMs, max] of [
+      [`otp:hour:login:${email}`, 60 * 60 * 1000, LOGIN_CODE_TRIES_PER_HOUR],
+      [`otp:day:login:${email}`, 24 * 60 * 60 * 1000, LOGIN_CODE_TRIES_PER_DAY],
+    ] as const) {
+      if ((await this.otpGuesses.bump(key, windowMs)) > max) {
+        throw new BadRequestException('Too many attempts. Try again later.');
+      }
+    }
+    const ok = await this.checkOtp(
+      email,
+      dto.code,
+      'login',
+      LOGIN_CODE_MAX_TRIES,
+    );
+    if (!ok)
+      throw new UnauthorizedException('That code is wrong or has expired.');
+
+    let { data: user } = await this.admin
+      .from('user_profiles')
+      .select(
+        'id, email, username, role, has_completed_onboarding, is_deactivated, is_suspended, is_deleted, password_hash, first_name_encrypted, email_confirmed_at',
+      )
+      .eq('email', email)
+      .maybeSingle();
+
+    // Someone may have signed up with this email and a password without ever proving it.
+    // The real owner has now proved it, so that password stops working.
+    let clearPassword = false;
+    if (user && !user.email_confirmed_at && user.password_hash) {
+      clearPassword = true;
+      user.password_hash = null;
+      logger.warn('Cleared an unconfirmed password on code sign-in', {
+        userId: user.id,
+      });
+    }
+
+    let created = false;
+    if (!user) {
+      if (dto.existingOnly) {
+        throw new UnauthorizedException('That code is wrong or has expired.');
+      }
+      if (dto.termsAccepted !== true) {
+        throw new BadRequestException(
+          'Accept the terms to create your account',
+        );
+      }
+      const userId = uuidv4();
+      const made = await this.createProfile(
+        userId,
+        this.generateUsername(),
+        email,
+        undefined,
+        undefined,
+        'email',
+        undefined,
+        undefined,
+        true,
+      );
+      ({ data: user } = await this.admin
+        .from('user_profiles')
+        .select(
+          'id, email, username, role, has_completed_onboarding, is_deactivated, is_suspended, is_deleted, password_hash, first_name_encrypted',
+        )
+        .eq('email', email)
+        .maybeSingle());
+      if (!user) {
+        logger.error('Code sign-in could not create an account', { made });
+        throw new InternalServerErrorException(
+          'Could not create your account. Try again.',
+        );
+      }
+      created = true;
+    }
+
+    if (user.is_suspended)
+      throw new UnauthorizedException(
+        'Your account has been suspended. Please contact support for assistance.',
+      );
+    if (user.is_deleted)
+      throw new UnauthorizedException(
+        'This account has been deleted. Please contact support if you believe this is an error.',
+      );
+
+    const now = new Date().toISOString();
+    const update: Record<string, unknown> = {
+      email_confirmed_at: now,
+      last_active_at: now,
+      ...(clearPassword ? { password_hash: null } : {}),
+    };
+    // The name given at sign-in is kept, so onboarding doesn't ask again.
+    if (!user.first_name_encrypted && dto.firstName) {
+      update.first_name_encrypted = this.encryption.encrypt(dto.firstName);
+      if (dto.lastName)
+        update.last_name_encrypted = this.encryption.encrypt(dto.lastName);
+    }
+    await this.admin.from('user_profiles').update(update).eq('id', user.id);
+    if (dto.eventSlug)
+      trackServerEvent('event_otp_verified', user.id, {
+        slug: dto.eventSlug,
+        newAccount: created,
+      });
+
+    const role = user.role || 'user';
+    let permissions: string[] | null | undefined;
+    if (role === 'admin')
+      permissions = await this.fetchAdminPermissions(user.id);
+    else if (role === 'super_admin') permissions = null;
+
+    return {
+      ...this.generateTokens(user.id, email),
+      created,
+      user: {
+        id: user.id,
+        email,
+        username: user.username,
+        role,
+        has_completed_onboarding: !!user.has_completed_onboarding,
+        is_deactivated: !!user.is_deactivated,
+        has_password: !!user.password_hash,
+        ...(permissions !== undefined && { permissions }),
+      },
+    };
+  }
+
+  // The optional step after a code sign-in. Members who already have a password change it instead.
+  async setPassword(userId: string, password: string) {
+    const check = this.validatePassword(password);
+    if (!check.isValid) throw new BadRequestException(check.message);
+    const passwordHash = await bcrypt.hash(password, 12);
+    const { data } = await this.admin
+      .from('user_profiles')
+      .update({
+        password_hash: passwordHash,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', userId)
+      .is('password_hash', null)
+      .select('id');
+    if (!data?.length)
+      throw new ConflictException(
+        'You already have a password. Use Change password instead.',
+      );
+    return { message: 'Password set. You can now sign in with it too.' };
   }
 
   // EMAIL + PASSWORD SIGNUP
@@ -613,7 +829,7 @@ export class AuthService {
           );
         }
 
-        await this.createProfile(
+        const made = await this.createProfile(
           userId,
           username,
           email,
@@ -623,6 +839,10 @@ export class AuthService {
           undefined,
           appleId,
         );
+        // Tokens for a profile that wasn't saved would be refused on every request.
+        if (!made) {
+          throw new BadRequestException('We could not create your account, please try again');
+        }
 
         // Store encrypted name
         if (firstNameEncrypted || lastNameEncrypted) {
@@ -774,7 +994,7 @@ export class AuthService {
         const username = this.generateUsername();
         const avatar = AvatarGenerator.generate(userId).emoji;
 
-        await this.createProfile(
+        const made = await this.createProfile(
           userId,
           username,
           email,
@@ -783,6 +1003,10 @@ export class AuthService {
           'google',
           googleId,
         );
+        // Tokens for a profile that wasn't saved would be refused on every request.
+        if (!made) {
+          throw new BadRequestException('We could not create your account, please try again');
+        }
 
         // Confirm email automatically for Google users
         await this.admin
@@ -854,14 +1078,7 @@ export class AuthService {
       const resetOtp = this.generateOtp();
 
       // Store OTP with password reset type
-      const now = Date.now();
-      this.otpStore.set(dto.email, {
-        otp: resetOtp,
-        expires: now + 15 * 60 * 1000, // 15 minutes
-        attempts: 1,
-        lastSent: now,
-        type: 'password_reset', // Mark as password reset OTP
-      });
+      await this.storeOtp(dto.email, resetOtp, 'password_reset');
 
       // OPTIMIZATION: Already have username from the query above
       const username = profile.username || 'User';
@@ -946,9 +1163,6 @@ export class AuthService {
         );
       }
 
-      // Clear OTP after successful reset
-      this.otpStore.delete(dto.email);
-
       // OPTIMIZATION: Send confirmation email (already have username)
       try {
         const username = profile.username || 'User';
@@ -1005,15 +1219,23 @@ export class AuthService {
       // Verify the user still exists
       const { data: user, error: userError } = await this.admin
         .from('user_profiles')
-        .select('id, email')
+        .select('id, email, is_suspended, is_deleted')
         .eq('id', payload.sub)
         .maybeSingle();
 
-      if (userError || !user) {
+      if (userError) {
+        throw new ServiceUnavailableException(
+          'Sign-in check is unavailable, please try again',
+        );
+      }
+      if (!user || user.is_deleted) {
         logger.warn('User not found during token refresh', {
           error: userError?.message,
         });
         throw new UnauthorizedException(MSG.AUTH.ACCOUNT_NOT_EXISTS);
+      }
+      if (user.is_suspended) {
+        throw new UnauthorizedException(MSG.AUTH.ACCOUNT_SUSPENDED);
       }
 
       const tokens = this.generateTokens(user.id, user.email);
@@ -1021,7 +1243,7 @@ export class AuthService {
       logger.info('Token refresh successful', { userId: payload.sub });
       return tokens;
     } catch (err) {
-      if (err instanceof UnauthorizedException) throw err;
+      if (err instanceof HttpException) throw err;
       const message = err instanceof Error ? err.message : String(err);
       logger.warn('Invalid refresh token', { error: message });
 
@@ -1108,7 +1330,7 @@ export class AuthService {
     const email = dto.email.toLowerCase();
     const now = Date.now();
 
-    const existing = this.otpStore.get(email);
+    const existing = await this.otpStore.get(email, 'signup');
     if (existing) {
       if (existing.attempts >= this.MAX_OTP_ATTEMPTS) {
         const timeLeft = this.OTP_COOLDOWN_MS - (now - existing.lastSent);
@@ -1144,15 +1366,15 @@ export class AuthService {
     }
 
     // Allow resend if user exists and NOT confirmed OR has pending OTP
-    if (isEmailConfirmed && !this.otpStore.has(email)) {
+    if (isEmailConfirmed && !existing) {
       throw new BadRequestException(
         'Email is already verified. Please log in.',
       );
     }
 
     const otp = this.generateOtp();
-    this.otpStore.set(email, {
-      otp,
+    await this.otpStore.set(email, {
+      hash: this.otpStore.hash(email, otp),
       expires: now + 15 * 60 * 1000,
       attempts: (existing?.attempts || 0) + 1,
       lastSent: now,
@@ -1267,7 +1489,13 @@ export class AuthService {
         gender_encrypted,
         career_level_encrypted,
         company_encrypted,
-        affinity_tags_encrypted
+        affinity_tags_encrypted,
+        country_code,
+        country_prompt_dismissed_at,
+        is_student,
+        school_encrypted,
+        expected_grad_year,
+        show_school
       `,
         )
         .eq('id', userId)
@@ -1449,7 +1677,7 @@ export class AuthService {
 
   // PRIVATE METHODS
   private generateOtp(): string {
-    return Math.floor(100000 + Math.random() * 900000).toString();
+    return newOtp();
   }
 
   // Safely decrypt a single encrypted field; returns null on any failure.
@@ -1529,6 +1757,11 @@ export class AuthService {
       last_active_at: p.last_active_at,
 
       company_type: p.company_type,
+      country_code: p.country_code ?? null,
+      country_prompt_dismissed_at: p.country_prompt_dismissed_at ?? null,
+      is_student: !!p.is_student,
+      expected_grad_year: p.expected_grad_year ?? null,
+      show_school: !!p.show_school,
       race_encrypted: p.race_encrypted,
       gender_encrypted: p.gender_encrypted,
       career_level_encrypted: p.career_level_encrypted,
@@ -1549,6 +1782,8 @@ export class AuthService {
         careerLevel: this.decryptField(p.career_level_encrypted),
         company: this.decryptField(p.company_encrypted),
         affinityTags: this.decryptAffinityTags(p.affinity_tags_encrypted),
+        ethnicities: splitEthnicities(this.decryptField(p.race_encrypted)),
+        school: this.decryptField(p.school_encrypted),
       },
     };
   }

@@ -7,15 +7,19 @@ import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import logger from '../utils/logger.util';
 import { MSG } from '../constants/messages';
+import { supabaseAdmin } from '../../database/supabase.client';
+import { assertActiveAccount } from './account-state';
 
 @Injectable()
 export class JwtAuthGuard {
   private jwtService: JwtService;
   private jwtSecret: string;
+  private admin;
 
   constructor(private config: ConfigService) {
     this.jwtSecret = config.get<string>('JWT_SECRET') || '';
     this.jwtService = new JwtService({ secret: this.jwtSecret });
+    this.admin = supabaseAdmin(config);
   }
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -26,8 +30,9 @@ export class JwtAuthGuard {
       throw new UnauthorizedException(MSG.AUTH.NO_TOKEN);
     }
 
+    let payload: any;
     try {
-      const payload = this.jwtService.verify(token, { secret: this.jwtSecret });
+      payload = this.jwtService.verify(token, { secret: this.jwtSecret });
 
       if (!payload.sub) {
         throw new UnauthorizedException(MSG.AUTH.INVALID_TOKEN);
@@ -38,8 +43,6 @@ export class JwtAuthGuard {
         sub: payload.sub,
         email: payload.email,
       };
-
-      return true;
     } catch (error: any) {
       if (error instanceof UnauthorizedException) {
         throw error;
@@ -52,6 +55,9 @@ export class JwtAuthGuard {
       }
       throw new UnauthorizedException(MSG.AUTH.AUTH_FAILED);
     }
+
+    await assertActiveAccount(this.admin, payload.sub);
+    return true;
   }
 
   private extractToken(request: any): string | null {

@@ -21,8 +21,12 @@ import { OkestraModule } from '../okestra/okestra.module';
 import { ContentSafetyModule } from '../content-safety/content-safety.module';
 import { RedisService } from '../../common/services/redis.service';
 
+import { PermissionGuard } from '../../common/guards/permission.guard';
+
+import { SpacesModule } from '../spaces/spaces.module';
 @Module({
   imports: [
+    SpacesModule,
     JwtModule,
     ConfigModule,
     BullModule.registerQueue({ name: 'moderation' }),
@@ -47,6 +51,7 @@ import { RedisService } from '../../common/services/redis.service';
     NookCreatorGuard,
     NookActiveGuard,
     RedisService,
+    PermissionGuard,
   ],
   exports: [NooksService],
 })

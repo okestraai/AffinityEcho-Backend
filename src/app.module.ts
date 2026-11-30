@@ -22,12 +22,16 @@ import { NotificationsModule } from './modules/notifications/notifications.modul
 import { FeedsModule } from './modules/feeds/feeds.module';
 import { AdminModule } from './modules/admin/admin.module';
 import { RedisModule } from './common/services/redis.module';
+import { CompaniesModule } from './modules/companies/companies.module';
 import { BullModule } from '@nestjs/bullmq';
 import { getBullConfig } from './config/bull.config';
 import { ScheduleModule } from '@nestjs/schedule';
 import { NookCronJobs } from './jobs/nook-cron.jobs';
 import { DigestCronJobs } from './jobs/digest-cron.jobs';
 import { HealthCronJobs } from './jobs/health-cron.jobs';
+import { EventsModule } from './modules/events/events.module';
+import { StudentStatusJobs } from './jobs/student-status.jobs';
+import { CoverBucketSweepJobs } from './jobs/cover-bucket-sweep.jobs';
 import { ModerationSweepJobs } from './jobs/moderation-sweep.jobs';
 import { DeleteSweepJobs } from './jobs/delete-sweep.jobs';
 import { AdminHealthService } from './modules/admin/services/admin-health.service';
@@ -69,12 +73,14 @@ import { AnalyticsModule } from './modules/analytics/analytics.module';
     EncryptionModule,
     MessagingModule,
     NotificationsModule,
+    EventsModule,
     FeedsModule,
     AdminModule,
     OkestraModule,
     ContentSafetyModule,
     CoachingModule,
     AnalyticsModule,
+    CompaniesModule,
   ],
   controllers: [AppController],
   providers: [
@@ -83,6 +89,8 @@ import { AnalyticsModule } from './modules/analytics/analytics.module';
     NookCronJobs,
     DigestCronJobs,
     HealthCronJobs,
+    StudentStatusJobs,
+    CoverBucketSweepJobs,
     ModerationSweepJobs,
     DeleteSweepJobs,
     AdminHealthService,

@@ -10,7 +10,9 @@ import { EncryptionModule } from '../encryption/encryption.module';
 import { MentionsModule } from '../mentions/mentions.module';
 import { OkestraModule } from '../okestra/okestra.module';
 import { ContentSafetyModule } from '../content-safety/content-safety.module';
+import { SpacesModule } from '../spaces/spaces.module';
 import { RedisService } from '../../common/services/redis.service';
+import { PermissionGuard } from '../../common/guards/permission.guard';
 
 @Module({
   imports: [
@@ -21,9 +23,16 @@ import { RedisService } from '../../common/services/redis.service';
     MentionsModule,
     OkestraModule,
     ContentSafetyModule,
+    SpacesModule,
   ],
   controllers: [ForumController],
-  providers: [ForumService, TopicService, CommentService, RedisService],
+  providers: [
+    ForumService,
+    TopicService,
+    CommentService,
+    RedisService,
+    PermissionGuard,
+  ],
   exports: [ForumService, TopicService, CommentService],
 })
 export class ForumModule {}

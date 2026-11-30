@@ -34,6 +34,8 @@ describe('NotificationsService', () => {
   let mockClient: any;
   let mockChatGateway: { emitToUser: jest.Mock };
 
+  let mockPushService: any;
+
   beforeEach(() => {
     jest.clearAllMocks();
 
@@ -43,7 +45,7 @@ describe('NotificationsService', () => {
 
     mockChatGateway = { emitToUser: jest.fn() };
     const mockConfig = createMockConfigService();
-    const mockPushService = {
+    mockPushService = {
       sendPushNotification: jest.fn().mockResolvedValue(undefined),
       sendToUser: jest.fn().mockResolvedValue(undefined),
     };
@@ -121,6 +123,24 @@ describe('NotificationsService', () => {
       );
     });
 
+    it('sends the action URL with the push, so the app can open that page', async () => {
+      const prefChain = createMockQueryChain({ data: { push_notifications: true, notify_on_connection_request: true }, error: null });
+      const insertChain = createMockQueryChain({ data: { id: 'notif-2' }, error: null });
+      const countChain = createMockQueryChain({ data: null, error: null, count: 3 });
+      mockClient.from.mockReturnValueOnce(prefChain).mockReturnValueOnce(insertChain).mockReturnValue(countChain);
+
+      await service.createNotification(dto as any);
+      await new Promise((r) => setImmediate(r));
+
+      expect(mockPushService.sendToUser).toHaveBeenCalledWith(
+        dto.user_id,
+        dto.title,
+        dto.message,
+        expect.objectContaining({ action_url: '/mentorship/requests', type: dto.type }),
+        expect.anything(),
+      );
+    });
+
     it('should skip notification when user preference disallows', async () => {
       const likeDto = {
         ...dto,
@@ -181,6 +201,23 @@ describe('NotificationsService', () => {
         totalPages: 1,
       });
       expect(mockClient.from).toHaveBeenCalledWith('notifications');
+    });
+
+    it('keeps notices with no person behind them apart in the grouped list, like several host notices for one event', async () => {
+      const at = (m: number) => new Date(Date.UTC(2026, 11, 1, 10, m)).toISOString();
+      const notice = (id: string, m: number, message: string) => ({
+        id, type: 'event_host_activity', reference_id: 'e1', reference_type: 'event', actor: null,
+        title: 'Guests: Career night', message, is_read: false, action_url: '/events/manage/e1', created_at: at(m),
+      });
+      const notifications = [notice('n2', 5, '1 cancelled. 0 going.'), notice('n1', 1, '1 person registered. 1 going.')];
+      mockClient.from.mockReturnValue(createMockQueryChain({ data: notifications, error: null, count: 2 }));
+
+      const result: any = await service.getUserNotifications('host', { page: 1, limit: 20, grouped: true } as any);
+
+      expect(result.data.map((n: any) => [n.id, n.message])).toEqual([
+        ['n2', '1 cancelled. 0 going.'],
+        ['n1', '1 person registered. 1 going.'],
+      ]);
     });
   });
 

@@ -71,7 +71,7 @@ describe('ContextBuilderService', () => {
       expect(result.subject.content).toBe('Hello world');
       expect(result.parentChain).toHaveLength(0);
       expect(result.container).toBeUndefined();
-      expect(result.policyVersion).toBe('2026-05-12.v1');
+      expect(result.policyVersion).toBe('2026-11-29.v1');
       expect(result.authorSignals.accountAgeDays).toBeGreaterThan(0);
     });
 

@@ -292,6 +292,14 @@ describe('ForumService', () => {
       expect(result).toEqual(updatedForum);
     });
 
+    it("refuses to delete or move Other topics", async () => {
+      const otherTopics = { id: 'ot', name: 'Other topics', is_other_topics: true, forum_topics: [] };
+      mockClient.from.mockReturnValue(createMockQueryChain({ data: otherTopics, error: null }));
+      await expect(service.deleteForum('ot')).rejects.toThrow(ConflictException);
+      await expect(service.updateForum('ot', { isGlobal: true } as any)).rejects.toThrow(ConflictException);
+      await expect(service.updateForum('ot', { name: 'Misc' } as any)).rejects.toThrow(ConflictException);
+    });
+
     it('should throw NotFoundException when forum does not exist', async () => {
       const chain = createMockQueryChain({ data: null, error: { code: 'PGRST116', message: 'not found' } });
       mockClient.from.mockReturnValueOnce(chain);
@@ -578,6 +586,29 @@ describe('ForumService', () => {
       expect(result.companyName).toBe('Acme');
     });
 
+    it('lists every visible forum in the space, Other topics last', async () => {
+      const chain = createMockQueryChain({ data: [], error: null });
+      mockClient.from.mockReturnValueOnce(chain);
+
+      await service.getFoundationForumsWithMetrics('Students');
+      expect(chain.eq).toHaveBeenCalledWith('company_name', 'Students');
+      expect(chain.eq).not.toHaveBeenCalledWith('category', 'foundation');
+      expect(chain.or).toHaveBeenCalledWith('is_hidden.is.null,is_hidden.eq.false');
+      expect(chain.order).toHaveBeenNthCalledWith(1, 'is_other_topics', { ascending: true });
+    });
+
+    it("keeps the admins' order instead of sorting by activity", async () => {
+      const forums = [
+        { id: 'a', name: 'Quiet', topic_count: 0, member_count: 0 },
+        { id: 'b', name: 'Busy', topic_count: 9, member_count: 9 },
+      ];
+      mockClient.from
+        .mockReturnValueOnce(createMockQueryChain({ data: forums, error: null }))
+        .mockReturnValue(createMockQueryChain({ data: [], error: null }));
+      const result: any = await service.getFoundationForumsWithMetrics('Students');
+      expect(result.forums.map((f: any) => f.id)).toEqual(['a', 'b']);
+    });
+
     it('should return empty result when no foundation forums found', async () => {
       const chain = createMockQueryChain({ data: [], error: null });
       mockClient.from.mockReturnValueOnce(chain);
@@ -607,13 +638,34 @@ describe('ForumService', () => {
       expect(result.total).toBe(0);
     });
 
-    it('should apply companyName and isGlobal filters', async () => {
+    it("lists a space's own forums and the Shared forums", async () => {
       const chain = createMockQueryChain({ data: [], error: null, count: 0 });
       mockClient.from.mockReturnValueOnce(chain);
 
       await service.findAllForums({ companyName: 'Acme', isGlobal: false, page: 1, limit: 10 } as any);
-      expect(chain.eq).toHaveBeenCalledWith('company_name', 'Acme');
-      expect(chain.eq).toHaveBeenCalledWith('is_global', false);
+      expect(chain.or).toHaveBeenCalledWith('company_name.eq."Acme",is_shared.is.true');
+      expect(chain.eq).not.toHaveBeenCalledWith('is_global', false);
+    });
+
+    it('applies the isGlobal filter when no space is named', async () => {
+      const chain = createMockQueryChain({ data: [], error: null, count: 0 });
+      mockClient.from.mockReturnValueOnce(chain);
+
+      await service.findAllForums({ isGlobal: true, page: 1, limit: 10 } as any);
+      expect(chain.eq).toHaveBeenCalledWith('is_global', true);
+    });
+
+    it('hides hidden and deleted forums from members, not from staff', async () => {
+      const member = createMockQueryChain({ data: [], error: null, count: 0 });
+      mockClient.from.mockReturnValueOnce(member);
+      await service.findAllForums({ page: 1, limit: 10 } as any);
+      expect(member.or).toHaveBeenCalledWith('is_hidden.is.null,is_hidden.eq.false');
+      expect(member.is).toHaveBeenCalledWith('deleted_at', null);
+
+      const staff = createMockQueryChain({ data: [], error: null, count: 0 });
+      mockClient.from.mockReturnValueOnce(staff);
+      await service.findAllForums({ page: 1, limit: 10 } as any, { isStaff: true });
+      expect(staff.is).not.toHaveBeenCalledWith('deleted_at', null);
     });
 
     it('should apply category and timeFilter filters', async () => {
