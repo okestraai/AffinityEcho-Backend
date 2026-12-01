@@ -38,6 +38,8 @@ export interface ThreadComment {
   username: string;
   content: string;
   parentId: string | null;
+  // Epoch ms; undefined when unknown.
+  createdAt?: number;
 }
 
 export interface Thread {
@@ -49,10 +51,12 @@ export interface Thread {
   // Null for Global / public content; otherwise its space.
   space: string | null;
   where: string;
+  createdAt?: number;
   comments: ThreadComment[];
 }
 
 const CAST_TTL_MS = 10 * 60 * 1000;
+const msOf = (v: unknown): number => (v ? new Date(String(v)).getTime() : NaN);
 const day = 24 * 60 * 60 * 1000;
 
 // What the agents read: who can act, where, and what is already being said. Reads go to the
@@ -213,14 +217,14 @@ Interests: ${member.interests.join(', ') || 'not given'}`,
   }
 
   // Recent content by engageable authors that can still take comments, newest first.
-  async openThreads(authors: Set<string>, days = 3): Promise<{ type: ThreadType; id: string; authorId: string; space: string | null; comments: number }[]> {
+  async openThreads(authors: Set<string>, days = 3): Promise<{ type: ThreadType; id: string; authorId: string; space: string | null; comments: number; createdAt: number }[]> {
     const since = new Date(Date.now() - days * day).toISOString();
     const ids = [...authors];
     if (!ids.length) return [];
     const [topics, nooks, posts] = await Promise.all([
       this.admin
         .from('forum_topics')
-        .select('id, user_id, company_name, comments_count')
+        .select('id, user_id, company_name, comments_count, created_at')
         .in('user_id', ids)
         .gte('created_at', since)
         .or('is_deleted.is.null,is_deleted.eq.false')
@@ -229,7 +233,7 @@ Interests: ${member.interests.join(', ') || 'not given'}`,
         .limit(300),
       this.admin
         .from('nooks')
-        .select('id, creator_id, scope, company_name, messages_count')
+        .select('id, creator_id, scope, company_name, messages_count, created_at')
         .in('creator_id', ids)
         .eq('is_active', true)
         .eq('is_locked', false)
@@ -237,7 +241,7 @@ Interests: ${member.interests.join(', ') || 'not given'}`,
         .limit(200),
       this.admin
         .from('feed_posts')
-        .select('id, user_id, visibility, company_name, comments_count')
+        .select('id, user_id, visibility, company_name, comments_count, created_at')
         .in('user_id', ids)
         .gte('created_at', since)
         .eq('is_archived', false)
@@ -245,9 +249,9 @@ Interests: ${member.interests.join(', ') || 'not given'}`,
         .limit(300),
     ]);
     return [
-      ...(topics.data ?? []).map((t: any) => ({ type: 'topic' as const, id: t.id, authorId: t.user_id, space: t.company_name ?? null, comments: t.comments_count ?? 0 })),
-      ...(nooks.data ?? []).map((n: any) => ({ type: 'nook' as const, id: n.id, authorId: n.creator_id, space: n.scope === 'company' ? n.company_name : null, comments: n.messages_count ?? 0 })),
-      ...(posts.data ?? []).map((p: any) => ({ type: 'post' as const, id: p.id, authorId: p.user_id, space: p.visibility === 'company' ? p.company_name : null, comments: p.comments_count ?? 0 })),
+      ...(topics.data ?? []).map((t: any) => ({ type: 'topic' as const, id: t.id, authorId: t.user_id, space: t.company_name ?? null, comments: t.comments_count ?? 0, createdAt: msOf(t.created_at) })),
+      ...(nooks.data ?? []).map((n: any) => ({ type: 'nook' as const, id: n.id, authorId: n.creator_id, space: n.scope === 'company' ? n.company_name : null, comments: n.messages_count ?? 0, createdAt: msOf(n.created_at) })),
+      ...(posts.data ?? []).map((p: any) => ({ type: 'post' as const, id: p.id, authorId: p.user_id, space: p.visibility === 'company' ? p.company_name : null, comments: p.comments_count ?? 0, createdAt: msOf(p.created_at) })),
     ];
   }
 
@@ -256,7 +260,7 @@ Interests: ${member.interests.join(', ') || 'not given'}`,
     if (type === 'topic') {
       const { data: t } = await this.admin
         .from('forum_topics')
-        .select('id, user_id, title, content, company_name, forum:forum_id(name)')
+        .select('id, user_id, title, content, company_name, created_at, forum:forum_id(name)')
         .eq('id', id)
         .maybeSingle();
       if (!t) return null;
@@ -268,16 +272,16 @@ Interests: ${member.interests.join(', ') || 'not given'}`,
         .order('created_at', { ascending: true })
         .limit(40);
       return {
-        type, id, authorId: t.user_id, title: t.title, content: t.content,
+        type, id, authorId: t.user_id, title: t.title, content: t.content, createdAt: msOf(t.created_at),
         space: t.company_name ?? null,
         where: `forum "${t.forum?.name ?? 'forum'}"${t.company_name ? ` in the ${t.company_name} space` : ' (Global)'}`,
-        comments: (c ?? []).map((x: any) => ({ id: x.id, userId: x.user_id, username: x.user_profile?.username ?? 'member', content: x.content, parentId: x.parent_comment_id })),
+        comments: (c ?? []).map((x: any) => ({ id: x.id, userId: x.user_id, username: x.user_profile?.username ?? 'member', content: x.content, parentId: x.parent_comment_id, createdAt: msOf(x.created_at) })),
       };
     }
     if (type === 'nook') {
       const { data: n } = await this.admin
         .from('nooks')
-        .select('id, creator_id, title, description, scope, company_name')
+        .select('id, creator_id, title, description, scope, company_name, created_at')
         .eq('id', id)
         .maybeSingle();
       if (!n) return null;
@@ -290,15 +294,15 @@ Interests: ${member.interests.join(', ') || 'not given'}`,
         .limit(40);
       const space = n.scope === 'company' ? n.company_name : null;
       return {
-        type, id, authorId: n.creator_id, title: n.title, content: n.description,
+        type, id, authorId: n.creator_id, title: n.title, content: n.description, createdAt: msOf(n.created_at),
         space,
         where: `a 24-hour Nook${space ? ` in the ${space} space` : ''}`,
-        comments: (m ?? []).map((x: any) => ({ id: x.id, userId: x.user_id, username: x.user?.username ?? 'member', content: x.content, parentId: x.parent_message_id })),
+        comments: (m ?? []).map((x: any) => ({ id: x.id, userId: x.user_id, username: x.user?.username ?? 'member', content: x.content, parentId: x.parent_message_id, createdAt: msOf(x.created_at) })),
       };
     }
     const { data: p } = await this.admin
       .from('feed_posts')
-      .select('id, user_id, content, visibility, company_name')
+      .select('id, user_id, content, visibility, company_name, created_at')
       .eq('id', id)
       .maybeSingle();
     if (!p) return null;
@@ -312,10 +316,10 @@ Interests: ${member.interests.join(', ') || 'not given'}`,
       .limit(40);
     const space = p.visibility === 'company' ? p.company_name : null;
     return {
-      type, id, authorId: p.user_id, title: '', content: p.content,
+      type, id, authorId: p.user_id, title: '', content: p.content, createdAt: msOf(p.created_at),
       space,
       where: `a feed post${space ? ` for the ${space} space` : ''}`,
-      comments: (c ?? []).map((x: any) => ({ id: x.id, userId: x.user_id, username: x.user?.username ?? 'member', content: x.content, parentId: x.parent_comment_id })),
+      comments: (c ?? []).map((x: any) => ({ id: x.id, userId: x.user_id, username: x.user?.username ?? 'member', content: x.content, parentId: x.parent_comment_id, createdAt: msOf(x.created_at) })),
     };
   }
 

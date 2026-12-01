@@ -1,14 +1,30 @@
-// Worker agents: dry runs never write, replies stay with test accounts, Nooks never exceed 24h.
-import { AgentsWorkersService } from '../../modules/agents/agents-workers.service';
+// Worker agents: dry runs never write, nobody replies to their own words, timing looks human.
+import {
+  AgentsWorkersService,
+  actsFor,
+  chooseReply,
+  followUpDelays,
+  isBusy,
+  replyAllowed,
+} from '../../modules/agents/agents-workers.service';
+import { manualOffset } from '../../modules/agents/agents-conductor.service';
 import { AGENTS_DEFAULTS } from '../../modules/agents/agents-settings';
+import { humanize, pickStyle, styleLine } from '../../modules/agents/agents-prompts';
 import { supabaseAdmin } from '../../database/supabase.client';
 import { createMockQueryChain, createMockConfigService } from '../helpers/mock-supabase';
 
 jest.mock('../../database/supabase.client', () => ({ supabaseAdmin: jest.fn(), supabaseClient: jest.fn() }));
 
+const MIN = 60 * 1000;
 const member = (id: string) => ({
   id, email: `${id}+seed@x.dev`, username: id, country: 'US', company: 'Google', isStudent: false,
   spaces: ['Google'], bio: '', jobTitle: '', interests: [],
+});
+const old = () => Date.now() - 2 * 60 * MIN;
+const thread = (authorId: string, comments: { id: string; userId: string; parentId?: string | null }[]) => ({
+  type: 'topic' as const, id: 't1', authorId, title: 'Burnout', content: 'So tired', space: null, where: 'forum',
+  createdAt: old(),
+  comments: comments.map((c) => ({ username: c.userId, content: `hi from ${c.userId}`, parentId: null, createdAt: old(), ...c })),
 });
 
 describe('AgentsWorkersService', () => {
@@ -19,9 +35,13 @@ describe('AgentsWorkersService', () => {
   let conductor: any;
   let inserts: any[];
 
-  const build = () =>
-    new AgentsWorkersService(createMockConfigService({}) as any, context, llm, api, queue, conductor);
-  const job = (agent: any, extra: any = {}) => ({ runId: 'r1', agent, dryRun: false, manual: true, ...extra });
+  const build = () => {
+    const s = new AgentsWorkersService(createMockConfigService({}) as any, context, llm, api, queue, conductor);
+    s.rng = () => 0.99;
+    jest.spyOn(s as any, 'pause').mockResolvedValue(undefined);
+    return s;
+  };
+  const job = (agent: any, extra: any = {}) => ({ runId: 'r1', agent, dryRun: false, manual: true, windowEndsAt: Date.now() + 60 * MIN, ...extra });
 
   beforeEach(() => {
     inserts = [];
@@ -40,46 +60,60 @@ describe('AgentsWorkersService', () => {
       forums: jest.fn().mockResolvedValue([{ id: 'f1', name: 'Wellbeing', description: '', rules: [], space: null, isOtherTopics: false }]),
       recentTopicTitles: jest.fn().mockResolvedValue([]),
       recentNookTitles: jest.fn().mockResolvedValue([]),
+      recentPostSnippets: jest.fn().mockResolvedValue([]),
       engageableAuthors: jest.fn().mockResolvedValue(new Set(['a', 'b', 'c'])),
+      engageTargets: jest.fn().mockResolvedValue([]),
+      alreadyDone: jest.fn().mockResolvedValue(new Set()),
       openThreads: jest.fn(),
       thread: jest.fn(),
     };
     llm = { json: jest.fn() };
     api = { call: jest.fn().mockResolvedValue({ id: 'new1' }) };
     queue = { add: jest.fn() };
-    conductor = { addJobs: jest.fn() };
+    conductor = { addJobs: jest.fn(), extraJobs: jest.fn((_job: any, want: number) => Promise.resolve(want)) };
   });
 
-  it('writes a topic through the API as a test account', async () => {
+  it('writes a topic through the API, then lines up 1 to 4 replies inside the hour', async () => {
     llm.json.mockResolvedValue({ title: 'Sleep', content: 'Anyone else up at 3am?', tags: ['sleep'], anonymous: true });
     await build().run(job('forum'), AGENTS_DEFAULTS);
     expect(api.call).toHaveBeenCalledWith(expect.objectContaining({ id: expect.any(String) }), 'POST', '/forum/topics', expect.objectContaining({ title: 'Sleep', forumId: 'f1' }));
     expect(inserts[0]).toMatchObject({ status: 'done', created_type: 'topic', created_id: 'new1' });
+    const replies = queue.add.mock.calls;
+    expect(replies.length).toBeGreaterThanOrEqual(1);
+    expect(replies.length).toBeLessThanOrEqual(4);
+    for (const [, data, opts] of replies) {
+      expect(data).toMatchObject({ agent: 'conversation', target: { type: 'topic', id: 'new1' } });
+      expect(opts.delay).toBeGreaterThan(0);
+      expect(opts.delay).toBeLessThanOrEqual(60 * MIN);
+    }
   });
 
   it('makes no API calls in a dry run, only a preview', async () => {
     llm.json.mockResolvedValue({ title: 'Sleep', content: 'Anyone else up?', tags: [] });
     await build().run(job('forum', { dryRun: true }), AGENTS_DEFAULTS);
     expect(api.call).not.toHaveBeenCalled();
+    expect(queue.add).not.toHaveBeenCalled();
     expect(inserts[0]).toMatchObject({ status: 'dry_run' });
   });
 
-  it('opens Nooks for 1 to 24 hours only, and lines up people to join', async () => {
-    llm.json.mockResolvedValue({ title: 'Tonight', description: 'Rough day?', urgency: 'low', hashtags: [], opener: 'Hi all' });
+  it('opens Nooks for 1 to 24 hours, never posts in them as the creator, and lines up others', async () => {
+    llm.json.mockResolvedValue({ title: 'Tonight', description: 'Rough day — anyone around?', urgency: 'low', hashtags: [] });
     for (let i = 0; i < 20; i++) await build().run(job('nook'), AGENTS_DEFAULTS);
     const nookCalls = api.call.mock.calls.filter((c: any[]) => c[2] === '/nooks');
     expect(nookCalls.length).toBe(20);
     for (const c of nookCalls) {
       expect(c[3].expiresInHours).toBeGreaterThanOrEqual(1);
       expect(c[3].expiresInHours).toBeLessThanOrEqual(24);
+      expect(c[3].description).not.toContain('—');
     }
+    expect(api.call.mock.calls.some((c: any[]) => /\/messages$/.test(c[2]))).toBe(false);
     expect(queue.add).toHaveBeenCalled();
-    expect(conductor.addJobs).toHaveBeenCalled();
+    expect(conductor.extraJobs).toHaveBeenCalled();
   });
 
   it('never replies to content by someone outside the test accounts', async () => {
     context.engageableAuthors.mockResolvedValue(new Set(['a', 'b']));
-    context.thread.mockResolvedValue({ type: 'topic', id: 't1', authorId: 'real-person', title: 'x', content: 'y', space: null, where: 'forum', comments: [] });
+    context.thread.mockResolvedValue({ ...thread('real-person', []) });
     await build().run(job('conversation', { target: { type: 'topic', id: 't1' } }), AGENTS_DEFAULTS);
     expect(llm.json).not.toHaveBeenCalled();
     expect(api.call).not.toHaveBeenCalled();
@@ -87,15 +121,154 @@ describe('AgentsWorkersService', () => {
   });
 
   it('replies in context, threaded to the comment it answers, as someone who has not spoken yet', async () => {
-    context.thread.mockResolvedValue({
-      type: 'topic', id: 't1', authorId: 'a', title: 'Burnout', content: 'So tired', space: null, where: 'forum',
-      comments: [{ id: 'c1', userId: 'b', username: 'b', content: 'Same here', parentId: null }],
-    });
-    llm.json.mockResolvedValue({ content: 'What helped me was a short walk at lunch.', reply_to: 0 });
+    context.thread.mockResolvedValue(thread('a', [{ id: 'c1', userId: 'b' }]));
+    llm.json.mockResolvedValue({ content: 'b, what helped me was a short walk at lunch.', reply_to: 0 });
     await build().run(job('conversation', { target: { type: 'topic', id: 't1' } }), AGENTS_DEFAULTS);
     const [persona, , path, body] = api.call.mock.calls[0];
     expect(persona.id).toBe('c');
     expect(path).toBe('/forum/comments');
-    expect(body).toMatchObject({ topicId: 't1', parentCommentId: 'c1' });
+    expect(body).toMatchObject({ topicId: 't1', parentCommentId: 'c1', content: 'What helped me was a short walk at lunch.' });
+  });
+
+  it('lets the author answer only under someone else\'s comment', async () => {
+    context.loadCast.mockResolvedValue([member('a'), member('b')]);
+    context.thread.mockResolvedValue(thread('a', [{ id: 'c1', userId: 'b' }]));
+    llm.json.mockResolvedValue({ content: 'Thanks, I tried that today.', reply_to: null });
+    await build().run(job('conversation', { target: { type: 'topic', id: 't1' } }), AGENTS_DEFAULTS);
+    const [persona, , , body] = api.call.mock.calls[0];
+    expect(persona.id).toBe('a');
+    expect(body.parentCommentId).toBe('c1');
+  });
+
+  it('waits when someone commented moments ago, instead of piling on', async () => {
+    const busy = thread('a', [{ id: 'c1', userId: 'b' }]);
+    busy.comments[0].createdAt = Date.now() - 30 * 1000;
+    context.thread.mockResolvedValue(busy);
+    await build().run(job('conversation', { target: { type: 'topic', id: 't1' } }), AGENTS_DEFAULTS);
+    expect(llm.json).not.toHaveBeenCalled();
+    expect(queue.add).toHaveBeenCalledWith('agent', expect.objectContaining({ deferred: 1 }), expect.objectContaining({ delay: expect.any(Number) }));
+  });
+
+  it('turns an engagement decision into separate jobs, minutes apart, then acts a few seconds apart', async () => {
+    context.engageTargets.mockResolvedValue([
+      { kind: 'post', id: 'p1', authorId: 'x', text: 'A win today', space: null },
+      { kind: 'topic', id: 't1', authorId: 'y', text: 'Advice?', space: null },
+    ]);
+    // Items are shuffled before the model sees them, so both decisions are alike.
+    llm.json.mockResolvedValue({ decisions: [{ i: 0, reaction: 'inspired', like: true }, { i: 1, reaction: 'inspired', like: true }] });
+    const svc = build();
+    await svc.run(job('engagement'), AGENTS_DEFAULTS);
+    expect(api.call).not.toHaveBeenCalled();
+    const items = queue.add.mock.calls.map((c: any[]) => c);
+    expect(items).toHaveLength(2);
+    expect(items[1][2].delay).toBeGreaterThan(items[0][2].delay);
+    for (const [, data, opts] of items) {
+      expect(data.engage).toBeDefined();
+      expect(opts.delay).toBeLessThanOrEqual(60 * MIN);
+    }
+
+    const pause = jest.spyOn(svc as any, 'pause');
+    await svc.run(items.find((c: any[]) => c[1].engage.item.kind === 'post')[1], AGENTS_DEFAULTS);
+    expect(api.call.mock.calls.map((c: any[]) => c[2])).toEqual(['/feeds/posts/p1', '/feeds/post/p1/like', '/feeds/post/p1/react']);
+    expect(pause).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('who may reply', () => {
+  it('never lets anyone reply under their own comment or comment top-level twice (200 random threads)', () => {
+    const ids = ['a', 'b', 'c', 'd', 'e'];
+    let seed = 7;
+    const rng = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    for (let n = 0; n < 200; n++) {
+      const author = ids[Math.floor(rng() * ids.length)];
+      const comments: any[] = [];
+      for (let k = 0; k < Math.floor(rng() * 7); k++) {
+        const parent = comments.length && rng() < 0.5 ? comments[Math.floor(rng() * comments.length)] : null;
+        comments.push({ id: `c${k}`, userId: ids[Math.floor(rng() * ids.length)], parentId: parent?.id ?? null });
+      }
+      const t = thread(author, comments);
+      const people = ids.filter(() => rng() < 0.7);
+      const plan = chooseReply(t, people, rng);
+      if (!plan) continue;
+      expect(people).toContain(plan.memberId);
+      if (plan.mode === 'new') {
+        expect(plan.memberId).not.toBe(author);
+        expect(t.comments.some((c) => c.userId === plan.memberId)).toBe(false);
+        for (const i of plan.allowed) expect(replyAllowed(t, plan.memberId, t.comments[i])).toBe(true);
+        expect(replyAllowed(t, plan.memberId, null)).toBe(true);
+      } else {
+        expect(plan.parent).not.toBeNull();
+        expect(plan.parent!.userId).not.toBe(plan.memberId);
+        if (plan.mode === 'author') expect(plan.memberId).toBe(author);
+      }
+    }
+  });
+
+  it('blocks top-level comments by the author or by someone who already commented', () => {
+    const t = thread('a', [{ id: 'c1', userId: 'b' }]);
+    expect(replyAllowed(t, 'a', null)).toBe(false);
+    expect(replyAllowed(t, 'b', null)).toBe(false);
+    expect(replyAllowed(t, 'b', t.comments[0])).toBe(false);
+    expect(replyAllowed(t, 'a', t.comments[0])).toBe(true);
+    expect(replyAllowed(t, 'c', null)).toBe(true);
+  });
+
+  it('brings someone back only to answer another person', () => {
+    const t = thread('a', [{ id: 'c1', userId: 'b' }, { id: 'c2', userId: 'c', parentId: 'c1' }]);
+    const plan = chooseReply(t, ['b', 'c'], () => 0.5);
+    expect(plan).toMatchObject({ mode: 'return' });
+    expect(plan!.parent!.userId).not.toBe(plan!.memberId);
+  });
+});
+
+describe('timing', () => {
+  it('spaces replies out after a thread, and fits them into the window', () => {
+    for (let i = 0; i < 50; i++) {
+      const day = followUpDelays(4, 12 * 60 * MIN);
+      expect(day[0]).toBeGreaterThanOrEqual(8 * MIN);
+      for (let k = 1; k < day.length; k++) expect(day[k] - day[k - 1]).toBeGreaterThanOrEqual(5 * MIN - 1);
+      const hour = followUpDelays(4, 25 * MIN);
+      for (const d of hour) expect(d).toBeLessThanOrEqual(25 * MIN);
+    }
+    expect(followUpDelays(0, 60 * MIN)).toEqual([]);
+  });
+
+  it('spreads a manual run over the hour, threads in the first 40 minutes', () => {
+    for (let i = 0; i < 100; i++) {
+      expect(manualOffset('forum')).toBeLessThan(40 * MIN);
+      const reply = manualOffset('conversation');
+      expect(reply).toBeGreaterThanOrEqual(5 * MIN);
+      expect(reply).toBeLessThan(60 * MIN);
+    }
+  });
+
+  it('treats a thread as busy only right after activity', () => {
+    const t = thread('a', [{ id: 'c1', userId: 'b' }]);
+    expect(isBusy(t)).toBe(false);
+    t.comments[0].createdAt = Date.now() - 60 * 1000;
+    expect(isBusy(t)).toBe(true);
+  });
+});
+
+describe('writing like a person', () => {
+  it('removes dashes, a leading username and wrapping quotes', () => {
+    expect(humanize('"mayas487, that hit home — truly."', ['mayas487'])).toBe('That hit home, truly.');
+    expect(humanize('@sam: same here')).toBe('Same here');
+    expect(humanize('Honestly, same.')).toBe('Honestly, same.');
+    expect(humanize('3–5 days')).toBe('3–5 days');
+  });
+
+  it('varies length and endings, and says so in the prompt', () => {
+    const styles = Array.from({ length: 400 }, () => pickStyle('comment'));
+    const questions = styles.filter((s) => s.question).length / styles.length;
+    expect(questions).toBeGreaterThan(0.1);
+    expect(questions).toBeLessThan(0.3);
+    expect(new Set(styles.map((s) => s.words[0])).size).toBe(3);
+    expect(styleLine({ words: [3, 20], question: false, tone: 'wry', casual: false })).toContain('Do not end with a question');
+  });
+
+  it('skips toggles already done and never follows on a view alone', () => {
+    const act = { memberId: 'a', item: { kind: 'post' as const, id: 'p1', authorId: 'b', text: '' }, reaction: null, like: true, bookmark: false, follow: true, join: false };
+    expect(actsFor(act, new Set(['p1:like'])).map((a) => a.action)).toEqual(['view']);
   });
 });

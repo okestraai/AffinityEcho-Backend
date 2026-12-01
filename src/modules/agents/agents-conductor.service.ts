@@ -11,7 +11,13 @@ import {
   AgentQuotas,
   agentsSettings,
 } from './agents-settings';
-import { AGENTS_QUEUE, AgentJob, ENGAGE_BATCH } from './agents.constants';
+import {
+  AGENTS_QUEUE,
+  AgentJob,
+  ENGAGE_BATCH,
+  MANUAL_CREATE_WINDOW_MS,
+  MANUAL_WINDOW_MS,
+} from './agents.constants';
 
 // Which daily quota each agent spends.
 export const QUOTA_OF: Record<AgentName, keyof AgentQuotas> = {
@@ -43,6 +49,15 @@ export function jobsDue(agent: AgentName, quota: number, hour: number, alreadyQu
   return agent === 'engagement' ? Math.ceil(missing / ENGAGE_BATCH) : missing;
 }
 
+// Agents that start threads; they go first in a manual run so replies can follow inside the hour.
+const CREATORS: AgentName[] = ['forum', 'nook', 'feed'];
+
+// When a manual-run job starts, in ms from now: creators in the first 40 minutes, the rest across the hour.
+export function manualOffset(agent: AgentName, rng: () => number = Math.random): number {
+  if (CREATORS.includes(agent)) return Math.floor(rng() * MANUAL_CREATE_WINDOW_MS);
+  const from = 5 * 60 * 1000;
+  return from + Math.floor(rng() * (MANUAL_WINDOW_MS - from));
+}
 
 // The orchestrator: plans each day, spreads the work over human-like hours, and keeps runs honest.
 @Injectable()
@@ -80,17 +95,21 @@ export class AgentsConductorService {
       if (!settings.agents[agent]) continue;
       const jobs = jobsDue(agent, settings.quotas[QUOTA_OF[agent]], hour, queued[agent] ?? 0);
       for (let i = 0; i < jobs; i++) {
-        await this.enqueue({ runId: run.id, agent, dryRun: false, manual: false }, Math.floor(Math.random() * 55 * 60 * 1000));
+        // Anywhere in the hour, to the millisecond, so no two items share a time.
+        await this.enqueue({ runId: run.id, agent, dryRun: false, manual: false }, Math.floor(Math.random() * 60 * 60 * 1000));
       }
-      queued[agent] = (queued[agent] ?? 0) + jobs * (agent === 'engagement' ? ENGAGE_BATCH : 1);
+      if (jobs) await this.noteQueued(run.id, agent, jobs * (agent === 'engagement' ? ENGAGE_BATCH : 1));
       added += jobs;
     }
     const planned = Object.fromEntries(AGENT_NAMES.map((a) => [a, settings.agents[a] ? settings.quotas[QUOTA_OF[a]] : 0]));
-    await this.admin.from('agent_runs').update({ plan: { ...run.plan, planned, queued } }).eq('id', run.id);
+    await getPool().query(
+      `UPDATE agent_runs SET plan = jsonb_set(coalesce(plan, '{}'::jsonb), '{planned}', $2::jsonb) WHERE id = $1`,
+      [run.id, JSON.stringify(planned)],
+    );
     if (added) this.logger.log(`Agents: queued ${added} jobs for the ${hour}:00 UTC hour`);
   }
 
-  // "Run now" / "Dry run": a small sample, spread over a few minutes. Works even while the daily
+  // "Run now" / "Dry run": a small sample, spread over about an hour. Works even while the daily
   // schedule is off, so admins can try the agents first.
   async runNow(options: { dryRun?: boolean; quotas?: Partial<AgentQuotas> }): Promise<string> {
     const settings = await agentsSettings();
@@ -104,13 +123,14 @@ export class AgentsConductorService {
       .select('id')
       .single();
     if (error || !run) throw new Error(error?.message ?? 'Could not start a run');
+    const windowEndsAt = Date.now() + MANUAL_WINDOW_MS;
     for (const agent of AGENT_NAMES) {
       if (!settings.agents[agent]) continue;
       const n = Math.max(0, Math.min(50, Math.floor(quotas[QUOTA_OF[agent]] ?? 0)));
       planned[agent] = n;
       const count = agent === 'engagement' ? Math.ceil(n / ENGAGE_BATCH) : n;
       for (let i = 0; i < count; i++) {
-        await this.enqueue({ runId: run.id, agent, dryRun, manual: true }, Math.floor(Math.random() * 5 * 60 * 1000));
+        await this.enqueue({ runId: run.id, agent, dryRun, manual: true, windowEndsAt }, manualOffset(agent));
         jobs++;
       }
     }
@@ -168,6 +188,40 @@ export class AgentsConductorService {
     );
     const r = rows[0];
     if (r && r.status === 'running' && r.total !== null && r.done >= r.total) await this.finish(runId, 'done');
+  }
+
+  // Adds to a scheduled run's count of queued work, without overwriting a count written meanwhile.
+  async noteQueued(runId: string, agent: AgentName, count: number) {
+    await getPool().query(
+      `UPDATE agent_runs
+          SET plan = jsonb_set(coalesce(plan, '{}'::jsonb), '{queued}',
+                coalesce(plan->'queued', '{}'::jsonb) || jsonb_build_object($2::text, coalesce((plan->'queued'->>$2)::int, 0) + $3::int))
+        WHERE id = $1`,
+      [runId, agent, count],
+    );
+  }
+
+  // Follow-up jobs a worker wants to add (replies to a new thread, one job per engagement item).
+  // Manual runs take them all; a scheduled day grants what is left of the quota, if one is given.
+  async extraJobs(job: AgentJob, want: number, quota?: { agent: AgentName; limit: number }): Promise<number> {
+    if (want <= 0) return 0;
+    if (job.manual) {
+      await this.addJobs(job.runId, want);
+      return want;
+    }
+    if (!quota) return want;
+    const { rows } = await getPool().query(
+      `WITH cur AS (
+         SELECT coalesce((plan->'queued'->>$2)::int, 0) AS q FROM agent_runs WHERE id = $1 FOR UPDATE
+       ), g AS (SELECT q, LEAST($3::int, GREATEST(0, $4::int - q)) AS n FROM cur)
+       UPDATE agent_runs
+          SET plan = jsonb_set(coalesce(plan, '{}'::jsonb), '{queued}',
+                coalesce(plan->'queued', '{}'::jsonb) || jsonb_build_object($2::text, (SELECT q + n FROM g)))
+        WHERE id = $1
+        RETURNING (SELECT n FROM g) AS granted`,
+      [job.runId, quota.agent, want, quota.limit],
+    );
+    return Number(rows[0]?.granted ?? 0);
   }
 
   // Extra jobs a run picks up on the way (people dropping into a new Nook).

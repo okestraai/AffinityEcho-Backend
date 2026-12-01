@@ -3,26 +3,43 @@ import { ConfigService } from '@nestjs/config';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import { supabaseAdmin } from '../../database/supabase.client';
-import { AgentsContextService, CastMember, ThreadType } from './agents-context.service';
+import { AgentsContextService, CastMember, Thread, ThreadComment, ThreadType } from './agents-context.service';
 import { AgentsLlmClient } from './agents-llm.client';
 import { ApiActor, ApiActionError } from './api-actor';
 import { AgentsSettings } from './agents-settings';
-import { AGENTS_QUEUE, AgentJob, ENGAGE_BATCH } from './agents.constants';
+import {
+  AGENTS_QUEUE,
+  AgentJob,
+  ENGAGE_BATCH,
+  EngageAct,
+  FOLLOW_UP_CAP_MS,
+  MANUAL_WINDOW_MS,
+  MIN_REPLY_GAP_MS,
+  MIN_THREAD_AGE_MS,
+} from './agents.constants';
 import { AgentsConductorService } from './agents-conductor.service';
 import {
   REACTIONS,
+  ReplyPlan,
   commentPrompt,
   engagePrompt,
   feedPrompt,
   forumPrompt,
+  humanize,
   nookPrompt,
+  pickStyle,
   spaceLine,
 } from './agents-prompts';
 
 // How many replies a thread may get from agents before they leave it to grow on its own.
 const THREAD_CAP: Record<ThreadType, number> = { topic: 14, nook: 24, post: 10 };
+// Most comments one account leaves in a single thread (the author answering people, a member coming back).
+const MAX_PER_THREAD = { author: 5, member: 3 };
 
-const pick = <T>(items: T[]): T => items[Math.floor(Math.random() * items.length)];
+const MINUTE = 60 * 1000;
+const JOB_OPTS = { removeOnComplete: 500, removeOnFail: 500 };
+
+const pick = <T>(items: T[], rng: () => number = Math.random): T => items[Math.floor(rng() * items.length)];
 const chance = (p: number) => Math.random() < p;
 const clip = (s: unknown, n: number) => String(s ?? '').trim().slice(0, n);
 const tagsOf = (v: unknown, max: number) =>
@@ -41,12 +58,85 @@ export function idOf(result: any): string | null {
   return null;
 }
 
+// When the replies to a new thread arrive, in ms from now: the first 8 to 90 minutes in (mostly
+// early), the rest 5 minutes to 3 hours apart, squeezed to fit inside maxMs.
+export function followUpDelays(count: number, maxMs: number, rng: () => number = Math.random): number[] {
+  if (count <= 0) return [];
+  const cap = Math.max(MINUTE, maxMs);
+  const out: number[] = [];
+  let t = (8 + 82 * rng() ** 2) * MINUTE;
+  for (let i = 0; i < count; i++) {
+    out.push(t);
+    t += (5 + 175 * rng() ** 2) * MINUTE;
+  }
+  const last = out[out.length - 1];
+  const scale = last > cap ? (cap * 0.95) / last : 1;
+  const floor = Math.min(4 * MINUTE, cap / 2);
+  return out.map((d) => Math.min(cap, Math.max(floor, Math.floor(d * scale))));
+}
+
+// Someone commented (or the thread went up) moments ago, so a reply now would look staged.
+export function isBusy(thread: Thread, now = Date.now()): boolean {
+  const times = [thread.createdAt, ...thread.comments.map((c) => c.createdAt)].filter(
+    (t): t is number => typeof t === 'number' && Number.isFinite(t),
+  );
+  if (!times.length) return false;
+  return now - Math.max(...times) < MIN_REPLY_GAP_MS;
+}
+
+// The rule every reply obeys: never under your own comment, and never a top-level comment on
+// your own thread or a second top-level comment in a thread you already joined.
+export function replyAllowed(thread: Thread, memberId: string, parent: ThreadComment | null): boolean {
+  if (parent) return parent.userId !== memberId;
+  return memberId !== thread.authorId && !thread.comments.some((c) => c.userId === memberId);
+}
+
+// Who replies next, and to what. `people` are the members who may act in this thread's space today.
+export function chooseReply(thread: Thread, people: string[], rng: () => number = Math.random): ReplyPlan | null {
+  const author = thread.authorId;
+  const comments = thread.comments;
+  const spoken = new Set(comments.map((c) => c.userId));
+  const countBy = (id: string) => comments.filter((c) => c.userId === id).length;
+  const answeredBy = (c: ThreadComment, id: string) => comments.some((r) => r.parentId === c.id && r.userId === id);
+
+  // The author answers someone else's comment they haven't answered yet, most likely a recent one.
+  const unanswered = comments.filter((c) => c.userId !== author && !answeredBy(c, author));
+  const authorCan = people.includes(author) && unanswered.length > 0 && countBy(author) < MAX_PER_THREAD.author;
+  const authorPlan = (): ReplyPlan => ({
+    mode: 'author',
+    memberId: author,
+    parent: pick(unanswered.slice(-3), rng),
+    allowed: [],
+  });
+  if (authorCan && rng() < 0.3) return authorPlan();
+
+  const fresh = people.filter((id) => id !== author && !spoken.has(id));
+  if (fresh.length) {
+    return { mode: 'new', memberId: pick(fresh, rng), parent: null, allowed: comments.map((_, i) => i) };
+  }
+
+  // Someone who already commented comes back, only ever to answer another person.
+  const returners = people
+    .filter((id) => id !== author && spoken.has(id) && countBy(id) < MAX_PER_THREAD.member)
+    .sort(() => rng() - 0.5);
+  for (const id of returners) {
+    const mine = new Set(comments.filter((c) => c.userId === id).map((c) => c.id));
+    const open = comments.filter((c) => c.userId !== id && !answeredBy(c, id));
+    const toMe = open.filter((c) => c.parentId && mine.has(c.parentId));
+    const pool = toMe.length ? toMe : open;
+    if (pool.length) return { mode: 'return', memberId: id, parent: pick(pool, rng), allowed: [] };
+  }
+  return authorCan ? authorPlan() : null;
+}
+
 // The five worker agents. Each reads context, asks the LLM what this member would write or do,
 // then acts through the public API as that member.
 @Injectable()
 export class AgentsWorkersService {
   private readonly logger = new Logger(AgentsWorkersService.name);
   private admin;
+  // Randomness for who replies and how they write; replaceable in tests.
+  rng: () => number = Math.random;
 
   constructor(
     config: ConfigService,
@@ -70,7 +160,7 @@ export class AgentsWorkersService {
       case 'conversation':
         return this.conversation(job, settings);
       case 'engagement':
-        return this.engagement(job, settings);
+        return job.engage ? this.engageItem(job) : this.engagement(job, settings);
     }
   }
 
@@ -89,6 +179,25 @@ export class AgentsWorkersService {
     return spaceLine(space, this.context.isStudentsSpace(space));
   }
 
+  protected pause(ms: number): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  // How long follow-ups may take: the rest of a manual run's hour, or the given cap on a scheduled day.
+  private windowFor(job: AgentJob, capMs: number): number {
+    if (!job.manual) return capMs;
+    return Math.max(MINUTE, (job.windowEndsAt ?? Date.now() + MANUAL_WINDOW_MS) - Date.now());
+  }
+
+  // Lines up people replying to a new thread over the following minutes and hours.
+  private async queueReplies(job: AgentJob, settings: AgentsSettings, target: { type: ThreadType; id: string }, want: number, capMs: number) {
+    const granted = await this.conductor.extraJobs(job, want, { agent: 'conversation', limit: settings.quotas.comments });
+    for (const delay of followUpDelays(granted, this.windowFor(job, capMs), this.rng)) {
+      const next: AgentJob = { runId: job.runId, agent: 'conversation', dryRun: job.dryRun, manual: job.manual, target, windowEndsAt: job.windowEndsAt };
+      await this.queue.add('agent', next, { delay, ...JOB_OPTS });
+    }
+  }
+
   // 1. Forum agent: starts a topic in a forum the member belongs to.
   private async forum(job: AgentJob, settings: AgentsSettings) {
     const forums = await this.context.forums();
@@ -103,11 +212,11 @@ export class AgentsWorkersService {
     if (!member || !forum) return this.log(job, null, 'create_topic', { status: 'skipped', error: 'No member can post in the chosen forums today' });
 
     const voice = await this.context.voiceCard(member);
-    const prompt = forumPrompt(member, voice, forum, this.where(forum.space), await this.context.recentTopicTitles(forum.id));
+    const prompt = forumPrompt(member, voice, forum, this.where(forum.space), await this.context.recentTopicTitles(forum.id), pickStyle('topic', this.rng));
     const out = await this.llm.json<any>(prompt.system, prompt.user, { prefer: settings.llm });
     const body: Record<string, unknown> = {
-      title: clip(out?.title, 200),
-      content: clip(out?.content, 5000),
+      title: clip(humanize(out?.title), 200),
+      content: clip(humanize(out?.content), 5000),
       forumId: forum.id,
       tags: tagsOf(out?.tags, 4),
       isAnonymous: out?.anonymous !== false,
@@ -115,14 +224,17 @@ export class AgentsWorkersService {
     if (forum.isOtherTopics && out?.label) body.label = clip(out.label, 40);
     if (!body.title || !body.content) throw new Error('The model returned an empty topic');
 
-    if (job.dryRun) return this.log(job, member, 'create_topic', { status: 'dry_run', targetType: 'forum', targetId: forum.id, preview: `${body.title} — ${body.content}` });
+    if (job.dryRun) return this.log(job, member, 'create_topic', { status: 'dry_run', targetType: 'forum', targetId: forum.id, preview: `${body.title}: ${body.content}` });
     // Company and Students forums need membership first, as in the app.
     if (forum.space) await this.api.call(member, 'POST', `/forum/${forum.id}/join`).catch(() => undefined);
     const created = await this.api.call(member, 'POST', '/forum/topics', body);
-    await this.log(job, member, 'create_topic', { status: 'done', targetType: 'forum', targetId: forum.id, createdType: 'topic', createdId: idOf(created), preview: String(body.title) });
+    const topicId = idOf(created);
+    await this.log(job, member, 'create_topic', { status: 'done', targetType: 'forum', targetId: forum.id, createdType: 'topic', createdId: topicId, preview: String(body.title) });
+    if (topicId) await this.queueReplies(job, settings, { type: 'topic', id: topicId }, 1 + Math.floor(this.rng() * 4), FOLLOW_UP_CAP_MS);
   }
 
-  // 2. Nook agent: opens a Nook lasting 1 to 24 hours and lines up others to talk in it.
+  // 2. Nook agent: opens a Nook lasting 1 to 24 hours; others drop in over its life. The creator's
+  // description is the first message, so they never post again in their own room.
   private async nook(job: AgentJob, settings: AgentsSettings) {
     const cast = await this.context.loadCast();
     const companies = [...new Set(cast.map((m) => m.company).filter((c): c is string => !!c))];
@@ -135,41 +247,28 @@ export class AgentsWorkersService {
     const hours = 1 + Math.floor(Math.random() * 24); // 1..24, never longer
 
     const voice = await this.context.voiceCard(member);
-    const prompt = nookPrompt(member, voice, this.where(space), hours, await this.context.recentNookTitles());
+    const prompt = nookPrompt(member, voice, this.where(space), hours, await this.context.recentNookTitles(), pickStyle('nook', this.rng));
     const out = await this.llm.json<any>(prompt.system, prompt.user, { prefer: settings.llm });
     const urgency = ['low', 'medium', 'high'].includes(out?.urgency) ? out.urgency : 'medium';
     const body = {
-      title: clip(out?.title, 200),
-      description: clip(out?.description, 2000),
+      title: clip(humanize(out?.title), 200),
+      description: clip(humanize(out?.description), 2000),
       urgency,
       scope: space ? 'company' : 'global',
       audience: !space ? 'everyone' : this.context.isStudentsSpace(space) ? 'students' : 'company',
       hashtags: tagsOf(out?.hashtags, 4),
       expiresInHours: hours,
     };
-    const opener = clip(out?.opener, 1000);
     if (!body.title || !body.description) throw new Error('The model returned an empty Nook');
 
-    if (job.dryRun) return this.log(job, member, 'create_nook', { status: 'dry_run', preview: `${body.title} (${hours}h) — ${body.description} | ${opener}` });
+    if (job.dryRun) return this.log(job, member, 'create_nook', { status: 'dry_run', preview: `${body.title} (${hours}h): ${body.description}` });
     const created = await this.api.call(member, 'POST', '/nooks', body);
     const nookId = idOf(created);
     await this.log(job, member, 'create_nook', { status: 'done', createdType: 'nook', createdId: nookId, preview: `${body.title} (${hours}h)` });
     if (!nookId) return;
-    if (opener) {
-      const msg = await this.api.call(member, 'POST', `/nooks/${nookId}/messages`, { content: opener, is_anonymous: true });
-      await this.log(job, member, 'nook_message', { status: 'done', targetType: 'nook', targetId: nookId, createdType: 'nook_message', createdId: idOf(msg), preview: opener });
-    }
-    // Others drop in over the Nook's life, before it disappears.
-    const followUps = 2 + Math.floor(Math.random() * 4);
-    if (job.manual) await this.conductor.addJobs(job.runId, followUps);
-    const window = Math.max(10, Math.min(hours * 60 - 10, 6 * 60)) * 60 * 1000;
-    for (let i = 0; i < followUps; i++) {
-      await this.queue.add(
-        'agent',
-        { ...job, agent: 'conversation', target: { type: 'nook', id: nookId } } as AgentJob,
-        { delay: Math.floor(((i + 1) / (followUps + 1)) * window * (0.7 + Math.random() * 0.6)), removeOnComplete: 500, removeOnFail: 500 },
-      );
-    }
+    // Others drop in over the Nook's life (at most 6 hours of it), before it disappears.
+    const life = Math.max(10, Math.min(hours * 60 - 10, 6 * 60)) * MINUTE;
+    await this.queueReplies(job, settings, { type: 'nook', id: nookId }, 2 + Math.floor(this.rng() * 4), life);
   }
 
   // 3. Feed agent: posts an update to Global or the member's company or Students space.
@@ -180,10 +279,10 @@ export class AgentsWorkersService {
     const roll = Math.random();
     const space = roll < 0.7 ? null : member.isStudent && roll > 0.9 ? 'Students' : member.company;
     const voice = await this.context.voiceCard(member);
-    const prompt = feedPrompt(member, voice, this.where(space), await this.context.recentPostSnippets());
+    const prompt = feedPrompt(member, voice, this.where(space), await this.context.recentPostSnippets(), pickStyle('post', this.rng));
     const out = await this.llm.json<any>(prompt.system, prompt.user, { prefer: settings.llm });
     const body = {
-      content: clip(out?.content, 5000),
+      content: clip(humanize(out?.content), 5000),
       visibility: space ? 'company' : 'global',
       audience: !space ? 'everyone' : this.context.isStudentsSpace(space) ? 'students' : 'company',
       isAnonymous: out?.anonymous === true,
@@ -192,45 +291,62 @@ export class AgentsWorkersService {
     if (!body.content) throw new Error('The model returned an empty post');
     if (job.dryRun) return this.log(job, member, 'create_post', { status: 'dry_run', preview: body.content });
     const created = await this.api.call(member, 'POST', '/feeds/posts', body);
-    await this.log(job, member, 'create_post', { status: 'done', createdType: 'post', createdId: idOf(created), preview: body.content.slice(0, 200) });
+    const postId = idOf(created);
+    await this.log(job, member, 'create_post', { status: 'done', createdType: 'post', createdId: postId, preview: body.content.slice(0, 200) });
+    if (postId) await this.queueReplies(job, settings, { type: 'post', id: postId }, 1 + Math.floor(this.rng() * 4), FOLLOW_UP_CAP_MS);
   }
 
   // 4. Conversation agent: replies to a topic, Nook or post, in context of the whole thread.
   private async conversation(job: AgentJob, settings: AgentsSettings) {
     const authors = await this.context.engageableAuthors(settings);
-    let target = job.target;
-    if (!target) {
-      const open = (await this.context.openThreads(authors)).filter((t) => t.comments < THREAD_CAP[t.type]);
-      if (!open.length) return this.log(job, null, 'comment', { status: 'skipped', error: 'No open threads to reply to' });
-      // Quieter threads get more attention, as in real communities.
-      const weights = open.map((t) => 1 / (1 + t.comments));
-      let r = Math.random() * weights.reduce((a, b) => a + b, 0);
-      target = open[open.length - 1];
-      for (let i = 0; i < open.length; i++) {
-        r -= weights[i];
-        if (r <= 0) {
-          target = open[i];
-          break;
-        }
+    let thread: Thread | null = null;
+    if (job.target) {
+      thread = await this.context.thread(job.target.type, job.target.id);
+      if (!thread || !authors.has(thread.authorId)) return this.log(job, null, 'comment', { status: 'skipped', targetType: job.target.type, targetId: job.target.id, error: 'Thread is gone or not by a test account' });
+      // Someone just spoke: come back a little later rather than pile on.
+      if (isBusy(thread) && (job.deferred ?? 0) < 3) return this.deferReply(job);
+    } else {
+      const minAge = job.manual ? MIN_THREAD_AGE_MS.manual : MIN_THREAD_AGE_MS.schedule;
+      const now = Date.now();
+      let open = (await this.context.openThreads(authors)).filter(
+        (t) => t.comments < THREAD_CAP[t.type] && !(now - t.createdAt < minAge),
+      );
+      for (let tries = 0; tries < 3 && open.length && !thread; tries++) {
+        const choice = this.quietest(open);
+        open = open.filter((t) => t !== choice);
+        const candidate = await this.context.thread(choice.type, choice.id);
+        if (candidate && authors.has(candidate.authorId) && !isBusy(candidate)) thread = candidate;
       }
+      if (!thread) return this.log(job, null, 'comment', { status: 'skipped', error: 'No open thread is ready for a reply' });
     }
-    const thread = await this.context.thread(target!.type, target!.id);
-    if (!thread || !authors.has(thread.authorId)) return this.log(job, null, 'comment', { status: 'skipped', targetType: target!.type, targetId: target!.id, error: 'Thread is gone or not by a test account' });
 
-    const said = new Set(thread.comments.map((c) => c.userId));
-    let people = await this.eligible(settings, thread.space, [thread.authorId, ...said]);
-    if (!people.length) people = await this.eligible(settings, thread.space, [thread.authorId]);
-    if (!people.length) return this.log(job, null, 'comment', { status: 'skipped', targetType: thread.type, targetId: thread.id, error: 'No member left to reply' });
-    const member = pick(people);
+    const people = (await this.eligible(settings, thread.space)).map((m) => m.id);
+    const plan = chooseReply(thread, people, this.rng);
+    if (!plan) return this.log(job, null, 'comment', { status: 'skipped', targetType: thread.type, targetId: thread.id, error: 'No member left to reply' });
+    const member = (await this.context.loadCast()).find((m) => m.id === plan.memberId);
+    if (!member) return this.log(job, null, 'comment', { status: 'skipped', targetType: thread.type, targetId: thread.id, error: 'Replier is no longer available' });
+
     const voice = await this.context.voiceCard(member);
-    const prompt = commentPrompt(member, voice, thread);
+    const prompt = commentPrompt(member, voice, thread, plan, pickStyle('comment', this.rng));
     const out = await this.llm.json<any>(prompt.system, prompt.user, { prefer: settings.llm, maxTokens: 400 });
-    const content = clip(out?.content, thread.type === 'topic' ? 1000 : 2000);
+    const names = [...new Set(thread.comments.map((c) => c.username))];
+    const content = clip(humanize(out?.content, names), thread.type === 'topic' ? 1000 : 2000);
     if (!content) throw new Error('The model returned an empty reply');
-    const replyTo = Number.isInteger(out?.reply_to) ? thread.comments[out.reply_to] : undefined;
-    const parentId = replyTo && replyTo.userId !== member.id ? replyTo.id : undefined;
 
-    if (job.dryRun) return this.log(job, member, 'comment', { status: 'dry_run', targetType: thread.type, targetId: thread.id, preview: content });
+    let parent = plan.parent;
+    if (plan.mode === 'new') {
+      const raw = out?.reply_to;
+      const i = raw === null || raw === undefined || raw === '' || raw === 'null' ? NaN : Number(raw);
+      parent = Number.isInteger(i) && plan.allowed.includes(i) ? thread.comments[i] : null;
+    }
+    // Last line of defence: never under your own words, never a second top-level comment.
+    if (!replyAllowed(thread, member.id, parent)) {
+      return this.log(job, member, 'comment', { status: 'skipped', targetType: thread.type, targetId: thread.id, error: `Blocked a reply to own content (${plan.mode})` });
+    }
+
+    const preview = `[${plan.mode}${parent ? ` → ${parent.username}` : ''}] ${content}`;
+    if (job.dryRun) return this.log(job, member, 'comment', { status: 'dry_run', targetType: thread.type, targetId: thread.id, preview });
+    const parentId = parent?.id;
     let created: any;
     if (thread.type === 'topic') {
       created = await this.api.call(member, 'POST', '/forum/comments', { topicId: thread.id, content, parentCommentId: parentId, isAnonymous: chance(0.6) });
@@ -239,10 +355,28 @@ export class AgentsWorkersService {
     } else {
       created = await this.api.call(member, 'POST', `/feeds/post/${thread.id}/comments`, { content, parentCommentId: parentId, isAnonymous: chance(0.3) });
     }
-    await this.log(job, member, 'comment', { status: 'done', targetType: thread.type, targetId: thread.id, createdType: `${thread.type}_comment`, createdId: idOf(created), preview: content.slice(0, 200) });
+    await this.log(job, member, 'comment', { status: 'done', targetType: thread.type, targetId: thread.id, createdType: `${thread.type}_comment`, createdId: idOf(created), preview: preview.slice(0, 200) });
   }
 
-  // 5. Engagement agent: one member reacts, likes, bookmarks, follows and joins across a few items.
+  // Quieter threads get more attention, as in real communities.
+  private quietest<T extends { comments: number }>(open: T[]): T {
+    const weights = open.map((t) => 1 / (1 + t.comments));
+    let r = Math.random() * weights.reduce((a, b) => a + b, 0);
+    for (let i = 0; i < open.length; i++) {
+      r -= weights[i];
+      if (r <= 0) return open[i];
+    }
+    return open[open.length - 1];
+  }
+
+  private async deferReply(job: AgentJob) {
+    await this.conductor.extraJobs(job, 1);
+    const delay = (4 + Math.floor(this.rng() * 9)) * MINUTE;
+    await this.queue.add('agent', { ...job, deferred: (job.deferred ?? 0) + 1 }, { delay, ...JOB_OPTS });
+  }
+
+  // 5. Engagement agent: one member scrolls a few items and decides how to engage with each.
+  // Each item is then carried out later as its own job, minutes apart, like real scrolling.
   private async engagement(job: AgentJob, settings: AgentsSettings) {
     const authors = await this.context.engageableAuthors(settings);
     const people = await this.eligible(settings, null);
@@ -263,42 +397,67 @@ export class AgentsWorkersService {
     const prompt = engagePrompt(member, voice, items);
     const out = await this.llm.json<any>(prompt.system, prompt.user, { prefer: settings.llm, temperature: 0.7, maxTokens: 700 });
     const decisions: any[] = Array.isArray(out?.decisions) ? out.decisions : [];
+    const planned: EngageAct[] = [];
     for (const d of decisions) {
       const item = items[Number(d?.i)];
       if (!item) continue;
-      const acts: { action: string; method: 'GET' | 'POST'; path: string; body?: unknown }[] = [];
-      const reaction = REACTIONS[item.kind].includes(d?.reaction) ? d.reaction : null;
-      if (item.kind === 'topic') {
-        acts.push({ action: 'view', method: 'GET', path: `/forum/topics/${item.id}` });
-        if (reaction) acts.push({ action: 'react', method: 'POST', path: '/forum/topics/reactions', body: { topicId: item.id, reactionType: reaction } });
-        if (d?.bookmark && !done.has(`${item.id}:bookmark`)) acts.push({ action: 'bookmark', method: 'POST', path: `/forum/topics/${item.id}/bookmark` });
-      } else if (item.kind === 'post') {
-        acts.push({ action: 'view', method: 'GET', path: `/feeds/posts/${item.id}` });
-        if (d?.like && !done.has(`${item.id}:like`)) acts.push({ action: 'like', method: 'POST', path: `/feeds/post/${item.id}/like` });
-        if (reaction) acts.push({ action: 'react', method: 'POST', path: `/feeds/post/${item.id}/react`, body: { reactionType: reaction } });
-        if (d?.bookmark && !done.has(`${item.id}:bookmark`)) acts.push({ action: 'bookmark', method: 'POST', path: `/feeds/post/${item.id}/bookmark` });
-      } else if (item.kind === 'nook') {
-        if (d?.join && !done.has(`${item.id}:join`)) acts.push({ action: 'join', method: 'POST', path: `/nooks/${item.id}/members/join`, body: { is_anonymous: true } });
-        if (reaction) acts.push({ action: 'react', method: 'POST', path: `/nooks/${item.id}/reactions`, body: { reaction_type: reaction } });
-      } else if (item.kind === 'nook_message') {
-        if (reaction) acts.push({ action: 'react', method: 'POST', path: `/nooks/messages/${item.id}/reactions`, body: { reaction_type: reaction } });
-      } else if (reaction) {
-        acts.push({ action: 'react', method: 'POST', path: '/forum/comments/reactions', body: { commentId: item.id, reactionType: reaction } });
+      const act: EngageAct = {
+        memberId: member.id,
+        item: { kind: item.kind, id: item.id, authorId: item.authorId, text: item.text.slice(0, 200) },
+        reaction: REACTIONS[item.kind].includes(d?.reaction) ? d.reaction : null,
+        like: d?.like === true,
+        bookmark: d?.bookmark === true,
+        follow: d?.follow === true,
+        join: d?.join === true,
+      };
+      const acts = actsFor(act, done);
+      if (!acts.length) continue;
+      if (job.dryRun) {
+        for (const a of acts) {
+          await this.log(job, member, a.action, { status: 'dry_run', targetType: item.kind, targetId: a.action === 'follow' ? item.authorId : item.id, preview: `${a.action}${a.action === 'react' ? ` (${act.reaction})` : ''} on: ${item.text.slice(0, 120)}` });
+        }
+        continue;
       }
-      if (d?.follow && !done.has(`${item.authorId}:follow`)) acts.push({ action: 'follow', method: 'POST', path: `/users/${item.authorId}/follow` });
+      planned.push(act);
+    }
+    if (!planned.length) return;
 
-      for (const a of acts) {
-        const targetId = a.action === 'follow' ? item.authorId : item.id;
-        if (job.dryRun) {
-          await this.log(job, member, a.action, { status: 'dry_run', targetType: item.kind, targetId, preview: `${a.action}${reaction && a.action === 'react' ? ` (${reaction})` : ''} on: ${item.text.slice(0, 120)}` });
-          continue;
-        }
-        try {
-          await this.api.call(member, a.method, a.path, a.body);
-          await this.log(job, member, a.action, { status: 'done', targetType: item.kind, targetId, preview: a.action === 'react' ? reaction : null });
-        } catch (error) {
-          await this.log(job, member, a.action, { status: 'failed', targetType: item.kind, targetId, error: errorText(error) });
-        }
+    await this.conductor.extraJobs(job, planned.length);
+    // A scrolling session: the first item soon, the next ones a minute to 12 minutes apart.
+    let at = (0.3 + 4.7 * this.rng()) * MINUTE;
+    const delays = planned.map(() => {
+      const d = at;
+      at += (1 + 11 * this.rng()) * MINUTE;
+      return d;
+    });
+    const room = this.windowFor(job, FOLLOW_UP_CAP_MS);
+    const last = delays[delays.length - 1];
+    const scale = last > room ? (room * 0.95) / last : 1;
+    for (let i = 0; i < planned.length; i++) {
+      const next: AgentJob = { runId: job.runId, agent: 'engagement', dryRun: false, manual: job.manual, engage: planned[i], windowEndsAt: job.windowEndsAt };
+      await this.queue.add('agent', next, { delay: Math.floor(delays[i] * scale), ...JOB_OPTS });
+    }
+  }
+
+  // One item: view first, then react, like, bookmark or follow a few seconds apart.
+  private async engageItem(job: AgentJob) {
+    const act = job.engage!;
+    const member = (await this.context.loadCast()).find((m) => m.id === act.memberId);
+    if (!member || act.item.authorId === member.id) {
+      return this.log(job, null, 'engage', { status: 'skipped', targetType: act.item.kind, targetId: act.item.id, error: 'Member unavailable or own content' });
+    }
+    // Checked again now: toggles (like, bookmark, follow, join) would undo an earlier action.
+    const done = await this.context.alreadyDone(member.id, [act.item.id, act.item.authorId]);
+    const acts = actsFor(act, done);
+    for (let i = 0; i < acts.length; i++) {
+      const a = acts[i];
+      if (i) await this.pause((3 + 17 * this.rng()) * 1000);
+      const targetId = a.action === 'follow' ? act.item.authorId : act.item.id;
+      try {
+        await this.api.call(member, a.method, a.path, a.body);
+        await this.log(job, member, a.action, { status: 'done', targetType: act.item.kind, targetId, preview: a.action === 'react' ? act.reaction : null });
+      } catch (error) {
+        await this.log(job, member, a.action, { status: 'failed', targetType: act.item.kind, targetId, error: errorText(error) });
       }
     }
   }
@@ -332,6 +491,37 @@ export class AgentsWorkersService {
     });
     if (error) this.logger.warn(`Could not log agent action: ${error.message}`);
   }
+}
+
+type ApiAct = { action: string; method: 'GET' | 'POST'; path: string; body?: unknown };
+
+// The API calls one engagement decision turns into, minus anything already done.
+export function actsFor(act: EngageAct, done: Set<string>): ApiAct[] {
+  const { item, reaction } = act;
+  const acts: ApiAct[] = [];
+  const react = reaction && !done.has(`${item.id}:react`) ? reaction : null;
+  if (item.kind === 'topic') {
+    acts.push({ action: 'view', method: 'GET', path: `/forum/topics/${item.id}` });
+    if (react) acts.push({ action: 'react', method: 'POST', path: '/forum/topics/reactions', body: { topicId: item.id, reactionType: react } });
+    if (act.bookmark && !done.has(`${item.id}:bookmark`)) acts.push({ action: 'bookmark', method: 'POST', path: `/forum/topics/${item.id}/bookmark` });
+  } else if (item.kind === 'post') {
+    acts.push({ action: 'view', method: 'GET', path: `/feeds/posts/${item.id}` });
+    if (act.like && !done.has(`${item.id}:like`)) acts.push({ action: 'like', method: 'POST', path: `/feeds/post/${item.id}/like` });
+    if (react) acts.push({ action: 'react', method: 'POST', path: `/feeds/post/${item.id}/react`, body: { reactionType: react } });
+    if (act.bookmark && !done.has(`${item.id}:bookmark`)) acts.push({ action: 'bookmark', method: 'POST', path: `/feeds/post/${item.id}/bookmark` });
+  } else if (item.kind === 'nook') {
+    if (act.join && !done.has(`${item.id}:join`)) acts.push({ action: 'join', method: 'POST', path: `/nooks/${item.id}/members/join`, body: { is_anonymous: true } });
+    if (react) acts.push({ action: 'react', method: 'POST', path: `/nooks/${item.id}/reactions`, body: { reaction_type: react } });
+  } else if (item.kind === 'nook_message') {
+    if (react) acts.push({ action: 'react', method: 'POST', path: `/nooks/messages/${item.id}/reactions`, body: { reaction_type: react } });
+  } else if (react) {
+    acts.push({ action: 'react', method: 'POST', path: '/forum/comments/reactions', body: { commentId: item.id, reactionType: react } });
+  }
+  // A view alone is not worth a follow; a follow comes with some other engagement.
+  if (act.follow && acts.some((a) => a.action !== 'view') && !done.has(`${item.authorId}:follow`)) {
+    acts.push({ action: 'follow', method: 'POST', path: `/users/${item.authorId}/follow` });
+  }
+  return acts;
 }
 
 export function errorText(error: unknown): string {

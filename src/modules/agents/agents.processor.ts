@@ -24,7 +24,10 @@ export class AgentsProcessor extends WorkerHost {
       // The schedule stops as soon as agents are switched off; a stopped run does nothing more.
       if (!data.manual && !settings.enabled) return;
       if (!settings.agents[data.agent]) return;
-      if ((await this.conductor.runStatus(data.runId)) !== 'running') return;
+      const status = await this.conductor.runStatus(data.runId);
+      // A scheduled day closes at midnight UTC, but replies and reactions it lined up still happen.
+      const followUp = !data.manual && status === 'done' && !!(data.target || data.engage);
+      if (status !== 'running' && !followUp) return;
       await this.workers.run(data, settings);
     } catch (error) {
       logger.warn('Agent job failed', { agent: data.agent, error: errorText(error) });
