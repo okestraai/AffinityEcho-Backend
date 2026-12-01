@@ -85,7 +85,11 @@ export class AgentsLlmClient {
       max_tokens: options.maxTokens ?? 900,
       temperature: options.temperature ?? 0.85,
     };
-    if (together) body.response_format = { type: 'json_object' };
+    if (together) {
+      body.response_format = { type: 'json_object' };
+      // Hybrid models (DeepSeek-V4.1) think first by default, which eats max_tokens and cuts replies off.
+      body.reasoning = { enabled: false };
+    }
 
     let lastError: unknown;
     for (let attempt = 1; attempt <= 2; attempt++) {

@@ -84,6 +84,8 @@ export class CoachLlmRouterService {
       messages,
       max_tokens: options?.maxTokens ?? 512,
       temperature: options?.temperature ?? 0.6,
+      // Hybrid models (DeepSeek-V4.1) think first by default, which eats max_tokens and cuts replies off.
+      reasoning: { enabled: false },
     };
 
     // Bounded retry so a single transient Together.ai blip (5xx / timeout)
@@ -144,6 +146,7 @@ export class CoachLlmRouterService {
         max_tokens: 200,
         temperature: 0.0,
         response_format: { type: 'json_object' },
+        reasoning: { enabled: false },
       }),
       signal: AbortSignal.timeout(timeoutMs),
     });
