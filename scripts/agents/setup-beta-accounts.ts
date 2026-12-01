@@ -94,7 +94,7 @@ async function main() {
   let nextN = Math.max(0, ...seeds.map((s) => Number(String(s.email).match(/\+seed(\d+)@/)?.[1] ?? 0))) + 1;
   let created = 0;
   while (created < missing) {
-    const batch = Math.min(10, missing - created);
+    const batch = Math.min(5, missing - created);
     let people: any[] = [];
     try {
       const out = await llm.json<{ people: any[] }>(
