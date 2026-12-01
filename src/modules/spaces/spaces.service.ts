@@ -22,6 +22,13 @@ export interface UserSpaces {
   spaces: string[];
   isStudent: boolean;
   isStaff: boolean;
+  // ISO alpha-2 country from the profile, uppercase, or null when not set.
+  country: string | null;
+}
+
+// A forum that may be limited to some countries; an empty or missing list means every country.
+export interface CountryLimited {
+  allowed_countries?: string[] | null;
 }
 
 // Anything that lives in a space: a forum, topic, nook or feed post.
@@ -50,7 +57,7 @@ export class SpacesService {
     const { data: profile } = await this.admin
       .from('user_profiles')
       .select(
-        'role, company_encrypted, company_type, company_alumni_encrypted, is_student',
+        'role, company_encrypted, company_type, company_alumni_encrypted, is_student, country_code',
       )
       .eq('id', userId)
       .maybeSingle();
@@ -59,6 +66,7 @@ export class SpacesService {
       spaces: [],
       isStudent: false,
       isStaff: false,
+      country: null,
     };
     if (!profile) return none;
 
@@ -85,7 +93,38 @@ export class SpacesService {
       spaces: unique(spaces),
       isStudent,
       isStaff,
+      country:
+        typeof profile.country_code === 'string' && profile.country_code.trim()
+          ? profile.country_code.trim().toUpperCase()
+          : null,
     };
+  }
+
+  // A country-limited Global forum is seen only by members in those countries (and staff).
+  // Members with no country see only forums open to every country.
+  canSeeCountry(user: UserSpaces, forum: CountryLimited): boolean {
+    const allowed = forum.allowed_countries ?? [];
+    if (!allowed.length || user.isStaff) return true;
+    return !!user.country && allowed.includes(user.country);
+  }
+
+  // Country-limited forums this member can't see; their topics are left out of every list.
+  async hiddenForumIds(user: UserSpaces): Promise<string[]> {
+    if (user.isStaff) return [];
+    const { data } = await this.admin
+      .from('forums')
+      .select('id, allowed_countries')
+      .eq('is_global', true)
+      .is('deleted_at', null);
+    return (data ?? [])
+      .filter((f: { allowed_countries?: string[] | null }) => !this.canSeeCountry(user, f))
+      .map((f: { id: string }) => f.id);
+  }
+
+  // A forum outside the member's countries doesn't exist for them, always (not tied to enforcement).
+  assertCountry(user: UserSpaces, forum: CountryLimited) {
+    if (!this.canSeeCountry(user, forum))
+      throw new NotFoundException('Forum not found');
   }
 
   // Global, Shared and global-scope items are open to every member.
@@ -143,27 +182,42 @@ export class SpacesService {
     const { data: forum } = await this.admin
       .from('forums')
       .select(
-        'id, name, is_global, is_shared, is_other_topics, company_name, is_hidden, is_locked, deleted_at, topic_count',
+        'id, name, is_global, is_shared, is_other_topics, company_name, is_hidden, is_locked, deleted_at, topic_count, allowed_countries',
       )
       .eq('id', forumId)
       .maybeSingle();
     const user = await this.forUser(userId);
     if (!forum || (!user.isStaff && (forum.is_hidden || forum.deleted_at)))
       throw new NotFoundException('Forum not found');
+    this.assertCountry(user, forum);
     this.assertCanSee(user, userId, forum, action);
     return { forum, user };
   }
 
-  // Checks a member may see a topic, from the topic's own space.
+  // Checks a member may see a topic, from the topic's own space and its forum's countries.
   async assertTopic(userId: string, topicId: string, action: string) {
     const { data: topic } = await this.admin
       .from('forum_topics')
-      .select('id, company_name, scope')
+      .select('id, company_name, scope, forum_id')
       .eq('id', topicId)
       .maybeSingle();
     if (!topic) return;
     const user = await this.forUser(userId);
+    await this.assertTopicCountry(user, topic.forum_id);
     this.assertCanSee(user, userId, topic, action);
+  }
+
+  // 404s a topic whose forum is limited to countries the viewer isn't in (no viewer: no country).
+  async assertTopicCountry(user: UserSpaces | null, forumId?: string | null) {
+    if (!forumId || user?.isStaff) return;
+    const { data: forum } = await this.admin
+      .from('forums')
+      .select('allowed_countries')
+      .eq('id', forumId)
+      .maybeSingle();
+    const allowed: string[] = forum?.allowed_countries ?? [];
+    if (allowed.length && !(user?.country && allowed.includes(user.country)))
+      throw new NotFoundException('Topic not found');
   }
 
   // Checks a member may see a nook, from its own space.
@@ -237,6 +291,23 @@ export class SpacesService {
       .select('id')
       .or('is_hidden.is.true,deleted_at.gt.1970-01-01');
     return (data ?? []).map((f: { id: string }) => f.id);
+  }
+
+  // Every forum whose topics a viewer must not see in lists: hidden or deleted forums, plus
+  // country-limited ones outside the viewer's country. No viewer means no country.
+  async unseenForumIds(user?: UserSpaces | null): Promise<string[]> {
+    const viewer: UserSpaces = user ?? {
+      company: null,
+      spaces: [],
+      isStudent: false,
+      isStaff: false,
+      country: null,
+    };
+    const [closed, hidden] = await Promise.all([
+      this.closedForumIds(),
+      this.hiddenForumIds(viewer),
+    ]);
+    return [...new Set([...closed, ...hidden])];
   }
 
   private refuse(userId: string, space: string | null, action: string) {

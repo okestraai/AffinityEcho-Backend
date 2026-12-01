@@ -290,8 +290,10 @@ export class TopicService {
       );
     }
 
-    // Topics in hidden or deleted forums are left out.
-    const closedForums = await this.spaces.closedForumIds();
+    // Topics in hidden, deleted or (for this viewer's country) limited forums are left out.
+    const closedForums = await this.spaces.unseenForumIds(
+      userId ? await this.spaces.forUser(userId) : null,
+    );
     if (closedForums.length > 0) {
       query = query.not('forum_id', 'in', closedForums);
     }
@@ -437,7 +439,7 @@ export class TopicService {
       // First, get the current topic to check its views_count
       const { data: currentTopic, error: fetchError } = await this.admin
         .from('forum_topics')
-        .select('views_count, company_name, scope')
+        .select('views_count, company_name, scope, forum_id')
         .eq('id', id)
         .single();
 
@@ -447,9 +449,10 @@ export class TopicService {
           : new BadRequestException(MSG.FORUM.FETCH_TOPIC_FAILED);
       }
 
-      if (userId) {
-        const user = await this.spaces.forUser(userId);
-        this.spaces.assertCanSee(user, userId, currentTopic, 'topic.view');
+      const viewer = userId ? await this.spaces.forUser(userId) : null;
+      await this.spaces.assertTopicCountry(viewer, currentTopic.forum_id);
+      if (viewer && userId) {
+        this.spaces.assertCanSee(viewer, userId, currentTopic, 'topic.view');
       }
 
       // Increment view count - FIXED: Use proper RLS-bypassing update
@@ -946,7 +949,8 @@ export class TopicService {
       const skip = (page - 1) * limit;
 
       // Company forums are only for people at that company (current or alumni), whatever the address says.
-      const userCompanyList = await this.getUserCompanyList(userId);
+      const viewer = await this.spaces.forUser(userId);
+      const userCompanyList = viewer.spaces;
       const asked = companyName?.trim().toLowerCase();
       const ownCompany = asked
         ? userCompanyList.find((c) => c.toLowerCase() === asked)
@@ -964,6 +968,9 @@ export class TopicService {
         .or('is_hidden.is.null,is_hidden.eq.false')
         .is('deleted_at', null);
       if (category) forumQuery = forumQuery.eq('category', category);
+      // Country-limited forums outside the member's country are left out.
+      const countryHidden = await this.spaces.hiddenForumIds(viewer);
+      if (countryHidden.length) forumQuery = forumQuery.not('id', 'in', countryHidden);
       const forumsData = await forumQuery;
 
       const { data: forums, error: forumsError } = forumsData;
@@ -1243,11 +1250,7 @@ export class TopicService {
       };
     }
 
-    const {
-      data: topics,
-      error,
-      count,
-    } = await this.admin
+    let bookmarkQuery = this.admin
       .from('forum_topics')
       .select(
         `
@@ -1263,8 +1266,14 @@ export class TopicService {
       )
       .in('id', topicIds)
       .or('is_hidden.is.null,is_hidden.eq.false')
-      .or('is_deleted.is.null,is_deleted.eq.false')
-      .range(from, to);
+      .or('is_deleted.is.null,is_deleted.eq.false');
+    // A bookmark from before a forum was limited to other countries no longer shows it.
+    const countryHidden = await this.spaces.hiddenForumIds(
+      await this.spaces.forUser(userId),
+    );
+    if (countryHidden.length)
+      bookmarkQuery = bookmarkQuery.not('forum_id', 'in', countryHidden);
+    const { data: topics, error, count } = await bookmarkQuery.range(from, to);
 
     if (error) {
       throw new BadRequestException(MSG.FORUM.BOOKMARKS_FAILED);

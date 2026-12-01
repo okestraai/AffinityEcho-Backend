@@ -13,7 +13,10 @@ jest.mock('../../common/utils/logger.util', () => ({
 }));
 
 import { BadRequestException, ConflictException } from '@nestjs/common';
-import { AdminForumsService } from '../../modules/admin/services/admin-forums.service';
+import {
+  AdminForumsService,
+  parseAllowedCountries,
+} from '../../modules/admin/services/admin-forums.service';
 import { supabaseAdmin } from '../../database/supabase.client';
 import {
   createMockSupabaseClient,
@@ -157,15 +160,32 @@ describe('AdminForumsService', () => {
         expect.objectContaining({ name: 'Night Owls', company_name: 'Students', is_global: false, is_shared: false, sort_order: 8 }),
       );
 
-      const shared = createMockQueryChain({ data: { id: 'f3' }, error: null });
+      const featured = createMockQueryChain({ data: { id: 'f3' }, error: null });
       mockClient.from
         .mockReturnValueOnce(createMockQueryChain({ data: [], error: null }))
         .mockReturnValueOnce(createMockQueryChain({ data: [], error: null }))
-        .mockReturnValueOnce(shared);
-      await service.createForum('admin-1', 'AdminUser', { name: 'Grief', scope: 'shared' });
-      expect(shared.insert).toHaveBeenCalledWith(
+        .mockReturnValueOnce(featured);
+      await service.createForum('admin-1', 'AdminUser', { name: 'Grief', scope: 'global', featured: true });
+      expect(featured.insert).toHaveBeenCalledWith(
         expect.objectContaining({ company_name: null, is_global: true, is_shared: true, sort_order: 1 }),
       );
+
+      // Older admin builds send scope "shared": still a featured Global forum.
+      const legacy = createMockQueryChain({ data: { id: 'f4' }, error: null });
+      mockClient.from
+        .mockReturnValueOnce(createMockQueryChain({ data: [], error: null }))
+        .mockReturnValueOnce(createMockQueryChain({ data: [], error: null }))
+        .mockReturnValueOnce(legacy);
+      await service.createForum('admin-1', 'AdminUser', { name: 'Loss', scope: 'shared' });
+      expect(legacy.insert).toHaveBeenCalledWith(
+        expect.objectContaining({ company_name: null, is_global: true, is_shared: true }),
+      );
+    });
+
+    it('refuses to feature a forum that is not Global', async () => {
+      await expect(
+        service.createForum('admin-1', 'AdminUser', { name: 'Night Owls', scope: 'students', featured: true }),
+      ).rejects.toThrow(BadRequestException);
     });
 
     it('refuses a reserved space name', async () => {
@@ -191,6 +211,27 @@ describe('AdminForumsService', () => {
         name: 'Updated',
       });
       expect(result.success).toBe(true);
+    });
+
+    it('features a Global forum in every space', async () => {
+      const updateChain = createMockQueryChain({ data: { id: 'f1' }, error: null });
+      mockClient.from
+        .mockReturnValueOnce(
+          createMockQueryChain({ data: { id: 'f1', name: 'Grief', is_global: true, is_other_topics: false }, error: null }),
+        )
+        .mockReturnValueOnce(updateChain)
+        .mockReturnValue(createMockQueryChain({ data: null, error: null }));
+      await service.updateForum('admin-1', 'AdminUser', 'f1', { featured: true });
+      expect(updateChain.update).toHaveBeenCalledWith(expect.objectContaining({ is_shared: true }));
+    });
+
+    it('refuses to feature a space forum', async () => {
+      mockClient.from.mockReturnValueOnce(
+        createMockQueryChain({ data: { id: 'f2', name: 'Campus Life', is_global: false, is_other_topics: false }, error: null }),
+      );
+      await expect(
+        service.updateForum('admin-1', 'AdminUser', 'f2', { featured: true }),
+      ).rejects.toThrow(BadRequestException);
     });
   });
 
@@ -312,5 +353,21 @@ describe('AdminForumsService', () => {
       expect(move.ilike).toHaveBeenCalledWith('label', 'Visas');
       expect(result.data.topics_moved).toBe(2);
     });
+  });
+});
+
+describe('parseAllowedCountries', () => {
+  it('leaves the list alone when not sent, and treats null as every country', () => {
+    expect(parseAllowedCountries(undefined)).toBeUndefined();
+    expect(parseAllowedCountries(null)).toEqual([]);
+  });
+
+  it('uppercases, trims, de-duplicates and sorts codes', () => {
+    expect(parseAllowedCountries(['ng', ' GH ', 'NG'])).toEqual(['GH', 'NG']);
+  });
+
+  it('refuses unknown codes and non-lists', () => {
+    expect(() => parseAllowedCountries(['XX'])).toThrow(BadRequestException);
+    expect(() => parseAllowedCountries('NG')).toThrow(BadRequestException);
   });
 });

@@ -447,6 +447,14 @@ export class FeedsService {
       .eq('user_profile.has_completed_onboarding', true)
       .neq('user_id', userId);
 
+    // Topics in hidden, deleted or (for this member's country) limited forums are left out.
+    const unseenForums = await this.spaces.unseenForumIds(
+      await this.spaces.forUser(userId),
+    );
+    if (unseenForums.length) {
+      query = query.not('forum_id', 'in', unseenForums);
+    }
+
     if (filter === FeedFilter.COMPANY || company) {
       // Space topics are stored with scope 'local'; the company name is what matters.
       const companyList =

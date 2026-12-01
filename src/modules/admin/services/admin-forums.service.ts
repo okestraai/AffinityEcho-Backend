@@ -12,15 +12,34 @@ import { AdminForumQueryDto } from '../dto/admin-forum-query.dto';
 import { buildMeta, parsePagination } from '../admin.helpers';
 import { AdminUsersService } from './admin-users.service';
 import PDFDocument from 'pdfkit';
+import { isISO31661Alpha2 } from 'class-validator';
 import { likeText } from '../../../database/query-builder';
 import { OTHERS_SPACE, STUDENTS_SPACE } from '../../spaces/spaces.constants';
 import { isReservedSpaceName } from '../../../common/constants/onboarding-options';
 
-// Where a forum lives. Global and Shared share one set of names, as members see them together.
+// Where a forum lives. All Global forums share one set of names.
+// `is_shared` is the "featured" flag: a featured Global forum is also listed inside every space.
 interface ForumSpace {
   company_name: string | null;
   is_global: boolean;
-  is_shared: boolean;
+}
+
+// Older admin builds sent scope "shared"; it now means a featured Global forum.
+const LEGACY_FEATURED_SCOPE = 'shared';
+
+// Countries a Global forum is limited to: ISO alpha-2, uppercase, each once. [] means every country.
+export function parseAllowedCountries(value: unknown): string[] | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return [];
+  if (!Array.isArray(value))
+    throw new BadRequestException('allowed_countries must be a list of country codes');
+  const codes = [
+    ...new Set(value.map((c) => (typeof c === 'string' ? c.trim().toUpperCase() : ''))),
+  ];
+  const bad = codes.filter((c) => !isISO31661Alpha2(c));
+  if (bad.length)
+    throw new BadRequestException(`Unknown country code: ${bad.join(', ') || '(blank)'}`);
+  return codes.sort();
 }
 
 // "global" or an empty value means Global; anything else is a company space or Students.
@@ -47,15 +66,16 @@ export class AdminForumsService {
     let q = this.admin
       .from('forums')
       .select(
-        'id, name, description, icon, category, is_global, is_shared, is_other_topics, sort_order, company_name, company_id, member_count, topic_count, moderators, rules, is_locked, is_hidden, created_at',
+        'id, name, description, icon, category, is_global, is_shared, is_other_topics, allowed_countries, sort_order, company_name, company_id, member_count, topic_count, moderators, rules, is_locked, is_hidden, created_at',
         { count: 'exact' },
       )
       .is('deleted_at', null);
 
-    // A space tab lists forums in the order members see them.
+    // A space tab lists forums in the order members see them (featured Global forums first).
     if (!query.sortBy && (query.type || query.space)) {
       q = q
         .order('is_other_topics', { ascending: true })
+        .order('is_shared', { ascending: false })
         .order('sort_order', { ascending: true })
         .order('created_at', { ascending: true });
     } else {
@@ -65,9 +85,9 @@ export class AdminForumsService {
     }
     q = q.range(offset, offset + pageSize - 1);
 
-    if (query.type === 'global')
-      q = q.eq('is_global', true).eq('is_shared', false);
-    else if (query.type === 'shared') q = q.eq('is_shared', true);
+    if (query.type === 'global') q = q.eq('is_global', true);
+    else if (query.type === 'featured' || query.type === LEGACY_FEATURED_SCOPE)
+      q = q.eq('is_shared', true);
     else if (query.type === 'students')
       q = q.eq('company_name', STUDENTS_SPACE);
     else if (query.type === 'company')
@@ -100,13 +120,12 @@ export class AdminForumsService {
           .gte('created_at', weekAgo);
         return {
           ...f,
-          scope: f.is_shared
-            ? 'shared'
-            : f.is_global
-              ? 'global'
-              : f.company_name === STUDENTS_SPACE
-                ? 'students'
-                : 'company',
+          scope: f.is_global
+            ? 'global'
+            : f.company_name === STUDENTS_SPACE
+              ? 'students'
+              : 'company',
+          featured: !!f.is_shared,
           topic_count: f.topic_count ?? 0,
           member_count: f.member_count ?? 0,
           posts_this_week: postsThisWeek ?? 0,
@@ -138,10 +157,23 @@ export class AdminForumsService {
       company_name,
       rules,
       moderator_ids,
+      featured,
     } = body;
     const forumName = typeof name === 'string' ? name.trim() : '';
     if (!forumName) throw new BadRequestException('Forum name is required');
+    if (featured !== undefined && typeof featured !== 'boolean')
+      throw new BadRequestException('featured must be true or false');
     const where = this.spaceOf(scope, company_name);
+    const isFeatured = scope === LEGACY_FEATURED_SCOPE || featured === true;
+    if (isFeatured && !where.is_global)
+      throw new BadRequestException(
+        'Only Global forums can be featured in every space',
+      );
+    const allowedCountries = parseAllowedCountries(body.allowed_countries) ?? [];
+    if (allowedCountries.length && !where.is_global)
+      throw new BadRequestException(
+        'Only Global forums can be limited to countries',
+      );
     await this.assertNameFree(where, forumName);
     const sortOrder = (await this.lastSortOrder(where)) + 1;
 
@@ -153,6 +185,8 @@ export class AdminForumsService {
         icon: icon ?? '💬',
         category: category ?? 'General',
         ...where,
+        is_shared: isFeatured,
+        allowed_countries: allowedCountries,
         company_id: company_id ?? null,
         rules: rules ?? [],
         moderators: moderator_ids ?? [],
@@ -178,11 +212,24 @@ export class AdminForumsService {
       undefined,
       {
         name: forumName,
-        space: where.company_name ?? (where.is_shared ? 'shared' : 'global'),
+        space: where.company_name ?? 'global',
+        featured: isFeatured,
+        allowed_countries: allowedCountries,
       },
       ip,
     );
-    return { success: true, data: { ...forum, scope: scope ?? 'global' } };
+    return {
+      success: true,
+      data: {
+        ...forum,
+        scope: where.is_global
+          ? 'global'
+          : where.company_name === STUDENTS_SPACE
+            ? 'students'
+            : 'company',
+        featured: isFeatured,
+      },
+    };
   }
 
   async updateForum(
@@ -192,11 +239,26 @@ export class AdminForumsService {
     body: any,
     ip?: string,
   ) {
-    for (const flag of ['is_locked', 'is_hidden'] as const) {
+    for (const flag of ['is_locked', 'is_hidden', 'featured'] as const) {
       if (body[flag] !== undefined && typeof body[flag] !== 'boolean')
         throw new BadRequestException(`${flag} must be true or false`);
     }
     const current = await this.getForum(forumId);
+    if (
+      body.featured === true &&
+      (!current.is_global || current.is_other_topics)
+    )
+      throw new BadRequestException(
+        'Only Global forums can be featured in every space',
+      );
+    const allowedCountries = parseAllowedCountries(body.allowed_countries);
+    if (
+      allowedCountries?.length &&
+      (!current.is_global || current.is_other_topics)
+    )
+      throw new BadRequestException(
+        'Only Global forums can be limited to countries',
+      );
     const renaming =
       body.name !== undefined &&
       (typeof body.name !== 'string' || body.name.trim() !== current.name);
@@ -227,6 +289,9 @@ export class AdminForumsService {
     }
     if (body.is_locked !== undefined) update.is_locked = body.is_locked;
     if (body.is_hidden !== undefined) update.is_hidden = body.is_hidden;
+    if (body.featured !== undefined) update.is_shared = body.featured;
+    if (allowedCountries !== undefined)
+      update.allowed_countries = allowedCountries;
 
     const action =
       body.is_locked !== undefined
@@ -237,7 +302,11 @@ export class AdminForumsService {
           ? body.is_hidden
             ? 'hide_forum'
             : 'unhide_forum'
-          : 'update_forum';
+          : body.featured !== undefined
+            ? body.featured
+              ? 'feature_forum'
+              : 'unfeature_forum'
+            : 'update_forum';
 
     const { data, error } = await this.admin
       .from('forums')
@@ -254,7 +323,9 @@ export class AdminForumsService {
       'forum',
       forumId,
       undefined,
-      {},
+      allowedCountries !== undefined
+        ? { allowed_countries: allowedCountries }
+        : {},
       ip,
     );
     return { success: true, data };
@@ -295,6 +366,7 @@ export class AdminForumsService {
   async reorderForums(
     adminId: string,
     adminUsername: string,
+    // `shared` is accepted from older admin builds and means Global, like an empty space.
     body: { space?: string; shared?: boolean; forum_ids?: string[] },
     ip?: string,
   ) {
@@ -306,18 +378,13 @@ export class AdminForumsService {
       new Set(ids).size !== ids.length
     )
       throw new BadRequestException('forum_ids must list each forum once');
-    const where = body.shared
-      ? this.spaceOf('shared')
-      : this.spaceOf(
-          spaceName(body.space) ? 'company' : 'global',
-          spaceName(body.space),
-        );
+    const space = body.shared ? null : spaceName(body.space);
+    const where = this.spaceOf(space ? 'company' : 'global', space);
     let q = this.admin
       .from('forums')
       .select('id')
       .in('id', ids)
-      .is('deleted_at', null)
-      .eq('is_shared', where.is_shared);
+      .is('deleted_at', null);
     q = where.company_name
       ? q.eq('company_name', where.company_name)
       : q.is('company_name', null);
@@ -342,7 +409,7 @@ export class AdminForumsService {
       ids[0],
       undefined,
       {
-        space: where.company_name ?? (where.is_shared ? 'shared' : 'global'),
+        space: where.company_name ?? 'global',
         forum_ids: ids,
       },
       ip,
@@ -438,24 +505,19 @@ export class AdminForumsService {
     return { success: true, data: { forum, topics_moved: topicsMoved } };
   }
 
-  // Cached topic lists would show a hidden forum's topics for a few minutes.
+  // Cached topic lists and feeds would show a hidden or country-limited forum's topics for a few minutes.
   private async clearTopicLists() {
     try {
       await this.redis?.delPattern('topics:*');
+      await this.redis?.delPattern('feeds:*');
     } catch {
       // The cache expires on its own within minutes.
     }
   }
 
   private spaceOf(scope?: string, companyName?: string | null): ForumSpace {
-    if (scope === 'shared')
-      return { company_name: null, is_global: true, is_shared: true };
     if (scope === 'students')
-      return {
-        company_name: STUDENTS_SPACE,
-        is_global: false,
-        is_shared: false,
-      };
+      return { company_name: STUDENTS_SPACE, is_global: false };
     if (scope === 'company') {
       const name = (companyName ?? '').trim();
       if (!name)
@@ -470,13 +532,10 @@ export class AdminForumsService {
         throw new BadRequestException(
           `"${name}" can't be used as a space name`,
         );
-      return {
-        company_name: known ?? name,
-        is_global: false,
-        is_shared: false,
-      };
+      return { company_name: known ?? name, is_global: false };
     }
-    return { company_name: null, is_global: true, is_shared: false };
+    // Global, including the legacy "shared" scope (featured is set by the caller).
+    return { company_name: null, is_global: true };
   }
 
   // Names are unique within a space, ignoring case.
@@ -507,7 +566,6 @@ export class AdminForumsService {
       .from('forums')
       .select('sort_order')
       .is('deleted_at', null)
-      .eq('is_shared', where.is_shared)
       .eq('is_other_topics', false)
       .order('sort_order', { ascending: false })
       .limit(1);

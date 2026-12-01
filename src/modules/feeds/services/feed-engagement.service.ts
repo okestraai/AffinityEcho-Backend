@@ -812,6 +812,8 @@ export class FeedEngagementService {
       const openPlaces = viewer.isStaff
         ? undefined
         : `scope.eq.global,company_name.is.null${mine}`;
+      // Topics in forums limited to other countries are left out too.
+      const countryHidden = await this.spaces.hiddenForumIds(viewer);
 
       // Group bookmark content_ids by type
       const postIds = bookmarks
@@ -845,14 +847,19 @@ export class FeedEngagementService {
               .or(openPosts)
           : Promise.resolve({ data: [] }),
         topicIds.length > 0
-          ? this.admin
-              .from('forum_topics')
-              .select(
-                `*, user_profile:user_id(id, username, avatar, bio, first_name_encrypted, last_name_encrypted, is_company_verified), forum:forums(id, name)`,
-              )
-              .in('id', topicIds)
-              .or('is_hidden.is.null,is_hidden.eq.false')
-              .or(openPlaces)
+          ? (() => {
+              let q = this.admin
+                .from('forum_topics')
+                .select(
+                  `*, user_profile:user_id(id, username, avatar, bio, first_name_encrypted, last_name_encrypted, is_company_verified), forum:forums(id, name)`,
+                )
+                .in('id', topicIds)
+                .or('is_hidden.is.null,is_hidden.eq.false')
+                .or(openPlaces);
+              if (countryHidden.length)
+                q = q.not('forum_id', 'in', countryHidden);
+              return q;
+            })()
           : Promise.resolve({ data: [] }),
         nookIds.length > 0
           ? this.admin

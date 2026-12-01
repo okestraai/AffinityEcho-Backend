@@ -15,6 +15,9 @@ import { SpacesService, type UserSpaces } from '../../spaces/spaces.service';
 import { canSeeActivity } from '../../../common/utils/activity-access';
 import { isUUID } from 'class-validator';
 
+// Matches no forum: keeps `forum_id NOT IN (...)` valid when nothing is hidden.
+const NO_FORUM = '00000000-0000-0000-0000-000000000000';
+
 @Injectable()
 export class UserProfileService {
   private admin;
@@ -35,7 +38,10 @@ export class UserProfileService {
     const mine = viewer.spaces.length
       ? `,company_name.in.(${viewer.spaces.map(filterValue).join(',')})`
       : '';
+    const hidden = await this.spaces.hiddenForumIds(viewer);
     return {
+      // Forums limited to countries the viewer isn't in; never empty, so NOT IN stays valid.
+      hiddenForums: hidden.length ? hidden : [NO_FORUM],
       posts: viewer.isStaff ? undefined : `visibility.neq.company${mine}`,
       // Topics in a space are marked local; an old local topic with no space stays hidden.
       topics: viewer.isStaff ? undefined : `scope.eq.global${mine}`,
@@ -414,6 +420,7 @@ export class UserProfileService {
         .or('is_hidden.is.null,is_hidden.eq.false')
         .or('is_deleted.is.null,is_deleted.eq.false')
         .or(only?.topics)
+        .not('forum_id', 'in', only?.hiddenForums ?? [NO_FORUM])
         .order('created_at', { ascending: false })
         .limit(5),
 
@@ -719,6 +726,7 @@ export class UserProfileService {
         .or('is_hidden.is.null,is_hidden.eq.false')
         .or('is_deleted.is.null,is_deleted.eq.false')
         .or(only?.topics)
+        .not('forum_id', 'in', only?.hiddenForums ?? [NO_FORUM])
         .limit(100),
     ]);
 
@@ -1201,6 +1209,7 @@ export class UserProfileService {
               .or('is_hidden.is.null,is_hidden.eq.false')
               .or('is_deleted.is.null,is_deleted.eq.false')
               .or(only?.topics)
+              .not('forum_id', 'in', only?.hiddenForums ?? [NO_FORUM])
               .order('created_at', { ascending: false })
               .range(perSourceOffset, perSourceOffset + perSourceLimit - 1)
           : Promise.resolve({ data: null, count: 0 }),

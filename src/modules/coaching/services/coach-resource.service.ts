@@ -145,6 +145,12 @@ export class CoachResourceService {
               t.forum_id IN (SELECT forum_id FROM forum_members WHERE user_id = $1)
               OR f.is_global = true
             )
+            -- A Global forum limited to some countries only for members in those countries.
+            AND (
+              cardinality(f.allowed_countries) = 0
+              OR (SELECT upper(country_code)::text FROM user_profiles WHERE id = $1)
+                 = ANY (f.allowed_countries)
+            )
             AND to_tsvector('english',
                   t.title || ' ' || t.content || ' ' || array_to_string(t.tags, ' ')
                 ) @@ websearch_to_tsquery('english', $2)

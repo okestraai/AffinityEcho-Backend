@@ -114,6 +114,8 @@ export class ForumService {
   async findAllForums(
     filters: ForumFiltersDto,
     viewer: { isStaff: boolean } = { isStaff: false },
+    // Country-limited forums the viewer can't see (SpacesService.hiddenForumIds).
+    hiddenForumIds: string[] = [],
   ) {
     logger.info('Fetching forums', {
       filters,
@@ -152,6 +154,9 @@ export class ForumService {
         query = query
           .or('is_hidden.is.null,is_hidden.eq.false')
           .is('deleted_at', null);
+      }
+      if (hiddenForumIds.length) {
+        query = query.not('id', 'in', hiddenForumIds);
       }
 
       // Apply filters
@@ -593,6 +598,8 @@ export class ForumService {
   async getUserJoinedForums(
     userId: string,
     companyName?: string,
+    // Country-limited forums the member can't see, even if they joined before the limit.
+    hiddenForumIds: string[] = [],
   ): Promise<ForumWithMembership[]> {
     logger.info('Fetching user joined forums', { userId, companyName });
 
@@ -634,9 +641,10 @@ export class ForumService {
         return [];
       }
 
+      const hidden = new Set(hiddenForumIds);
       let forums = memberships
         .map((m: any) => m.forums)
-        .filter((forum: any) => forum !== null);
+        .filter((forum: any) => forum !== null && !hidden.has(forum.id));
 
       if (companyName) {
         forums = forums.filter(
@@ -1055,7 +1063,8 @@ export class ForumService {
     }
   }
 
-  async getGlobalForumMetrics() {
+  // hiddenForumIds: country-limited forums the viewer can't see; totals count only the rest.
+  async getGlobalForumMetrics(hiddenForumIds: string[] = []) {
     logger.info('Fetching global forum metrics');
 
     try {
@@ -1091,16 +1100,21 @@ export class ForumService {
       }
 
       // Calculate engagement score for each forum (combination of topics and members)
-      const forumsWithMetrics = (forums || []).map((forum: any) => ({
+      const hidden = new Set(hiddenForumIds);
+      const forumsWithMetrics = (forums || [])
+        .filter((forum: any) => !hidden.has(forum.id))
+        .map((forum: any) => ({
         ...forum,
         engagementScore:
           (forum.topic_count || 0) * 2 + (forum.member_count || 0),
       }));
 
-      // Sort by engagement score (highest first)
-      forumsWithMetrics.sort(
-        (a: any, b: any) => b.engagementScore - a.engagementScore,
-      );
+      // Featured forums (is_shared) first in the admins' order, then by engagement (highest first).
+      forumsWithMetrics.sort((a: any, b: any) => {
+        if (!!a.is_shared !== !!b.is_shared) return a.is_shared ? -1 : 1;
+        if (a.is_shared) return (a.sort_order ?? 0) - (b.sort_order ?? 0);
+        return b.engagementScore - a.engagementScore;
+      });
 
       logger.info('Global forum metrics fetched successfully', {
         count: forumsWithMetrics.length,

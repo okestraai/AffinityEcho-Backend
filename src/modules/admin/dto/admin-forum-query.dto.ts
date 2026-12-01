@@ -14,11 +14,11 @@ export class AdminForumQueryDto {
 
   @ApiPropertyOptional({
     description: 'Filter by space tab',
-    enum: ['global', 'shared', 'company', 'students'],
+    enum: ['global', 'featured', 'company', 'students'],
     example: 'students',
   })
   @IsOptional()
-  @IsIn(['global', 'shared', 'company', 'students'])
+  @IsIn(['global', 'featured', 'shared', 'company', 'students'])
   type?: string;
 
   @ApiPropertyOptional({

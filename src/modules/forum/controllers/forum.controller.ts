@@ -157,8 +157,11 @@ export class ForumController {
     status: 200,
     description: 'Global forum metrics retrieved successfully',
   })
-  async getGlobalForumMetrics() {
-    return this.forumService.getGlobalForumMetrics();
+  async getGlobalForumMetrics(@CurrentUser() user: any) {
+    const viewer = await this.spaces.forUser(user.userId);
+    return this.forumService.getGlobalForumMetrics(
+      await this.spaces.hiddenForumIds(viewer),
+    );
   }
 
   @Get('foundation/:companyName')
@@ -260,7 +263,11 @@ export class ForumController {
       limit: limit ? parseInt(limit, 10) : 10,
     };
 
-    return this.forumService.findAllForums(filters, viewer);
+    return this.forumService.findAllForums(
+      filters,
+      viewer,
+      await this.spaces.hiddenForumIds(viewer),
+    );
   }
 
   @Get('joined')
@@ -277,7 +284,12 @@ export class ForumController {
     @CurrentUser() user: any,
     @Query('companyName') companyName?: string,
   ) {
-    return this.forumService.getUserJoinedForums(user.userId, companyName);
+    const viewer = await this.spaces.forUser(user.userId);
+    return this.forumService.getUserJoinedForums(
+      user.userId,
+      companyName,
+      await this.spaces.hiddenForumIds(viewer),
+    );
   }
 
   // ========== TOPIC ENDPOINTS (MOVE BEFORE :id ROUTES) ==========

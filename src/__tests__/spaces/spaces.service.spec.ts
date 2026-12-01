@@ -37,6 +37,7 @@ describe('SpacesService', () => {
     spaces: ['Google'],
     isStudent: false,
     isStaff: false,
+    country: null,
     ...over,
   });
 
@@ -130,6 +131,61 @@ describe('SpacesService', () => {
       const s = build();
       expect(() => s.audienceSpace(member(), 'students')).toThrow(ForbiddenException);
       expect(() => s.audienceSpace(member({ company: null }), 'company')).toThrow(BadRequestException);
+    });
+  });
+
+  describe('countries', () => {
+    const limited = { allowed_countries: ['NG', 'GH'] };
+
+    it('opens a forum with no countries to everyone, even with no country set', () => {
+      expect(build().canSeeCountry(member(), { allowed_countries: [] })).toBe(true);
+      expect(build().canSeeCountry(member(), {})).toBe(true);
+    });
+
+    it('limits a forum to members in its countries', () => {
+      const s = build();
+      expect(s.canSeeCountry(member({ country: 'NG' }), limited)).toBe(true);
+      expect(s.canSeeCountry(member({ country: 'US' }), limited)).toBe(false);
+    });
+
+    it('hides a limited forum from members with no country, but not from staff', () => {
+      const s = build();
+      expect(s.canSeeCountry(member({ country: null }), limited)).toBe(false);
+      expect(s.canSeeCountry(member({ isStaff: true }), limited)).toBe(true);
+    });
+
+    it('reads the country from the profile in uppercase', async () => {
+      profile({ role: 'user', country_code: 'ng ' });
+      expect((await build().forUser('u1')).country).toBe('NG');
+    });
+
+    it('lists the limited forums a member cannot see', async () => {
+      client.from.mockReturnValueOnce(
+        createMockQueryChain({
+          data: [
+            { id: 'open', allowed_countries: [] },
+            { id: 'ng', allowed_countries: ['NG'] },
+            { id: 'us', allowed_countries: ['US'] },
+          ],
+          error: null,
+        }),
+      );
+      expect(await build().hiddenForumIds(member({ country: 'NG' }))).toEqual(['us']);
+    });
+
+    it('404s a forum outside the member\'s country, even with enforcement off', async () => {
+      client.from
+        .mockReturnValueOnce(createMockQueryChain({ data: { id: 'f1', is_global: true, allowed_countries: ['NG'] }, error: null }))
+        .mockReturnValueOnce(createMockQueryChain({ data: { role: 'user', country_code: 'US' }, error: null }));
+      await expect(build(false).forumFor('u1', 'f1', 'test')).rejects.toThrow(NotFoundException);
+    });
+
+    it('404s a topic in a forum limited to other countries', async () => {
+      client.from
+        .mockReturnValueOnce(createMockQueryChain({ data: { id: 't1', scope: 'global', company_name: null, forum_id: 'f1' }, error: null }))
+        .mockReturnValueOnce(createMockQueryChain({ data: { role: 'user', country_code: 'US' }, error: null }))
+        .mockReturnValueOnce(createMockQueryChain({ data: { allowed_countries: ['NG'] }, error: null }));
+      await expect(build().assertTopic('u1', 't1', 'test')).rejects.toThrow(NotFoundException);
     });
   });
 

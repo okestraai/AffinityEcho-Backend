@@ -7,10 +7,12 @@ import { OkestraService } from './services/okestra.service';
 import { OkestraLlmService } from './services/okestra-llm.service';
 import { ContentHashService } from './services/content-hash.service';
 import { InsightsProcessor } from './processors/insights.processor';
+import { SpacesModule } from '../spaces/spaces.module';
 
 @Module({
   imports: [
     ConfigModule,
+    SpacesModule,
     BullModule.registerQueue({
       name: 'okestra-insights',
       ...getBullConfig(),

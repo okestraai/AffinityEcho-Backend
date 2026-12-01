@@ -703,6 +703,7 @@ describe('TopicService', () => {
     });
 
     it('should return topics when forums exist', async () => {
+      jest.spyOn((service as any).spaces, 'hiddenForumIds').mockResolvedValue([]);
       // getUserCompanyList: from('user_profiles')
       const profileChain = createMockQueryChain({ data: { company_encrypted: null, company_alumni_encrypted: null }, error: null });
       // from('forums')
