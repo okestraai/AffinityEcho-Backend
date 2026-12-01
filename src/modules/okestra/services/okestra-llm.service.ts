@@ -97,6 +97,10 @@ export class OkestraLlmService {
   private vllmChatUrl: string;
   private cfClientId: string;
   private cfClientSecret: string;
+  private togetherUrl: string;
+  private togetherKey: string;
+  private togetherModel: string;
+  private readonly TOGETHER_TIMEOUT_MS = 30000;
 
   // Resilience for the vLLM call: the endpoint occasionally has cold-connect/DNS
   // blips that undici aborts with UND_ERR_CONNECT_TIMEOUT. Without a retry a single
@@ -114,6 +118,15 @@ export class OkestraLlmService {
     this.cfClientId = this.config.get<string>('CF_ACCESS_CLIENT_ID') || '';
     this.cfClientSecret =
       this.config.get<string>('CF_ACCESS_CLIENT_SECRET') || '';
+
+    // Primary: DeepSeek on Together. The self-hosted vLLM is only a fallback.
+    this.togetherUrl = (
+      this.config.get<string>('TOGETHER_BASE_URL') || 'https://api.together.xyz/v1'
+    ).replace(/\/+$/, '');
+    this.togetherKey = this.config.get<string>('TOGETHER_API_KEY') || '';
+    this.togetherModel =
+      this.config.get<string>('OKESTRA_TOGETHER_MODEL') ||
+      'deepseek-ai/DeepSeek-V4.1-Flash';
   }
 
   async generateInsights(
@@ -139,20 +152,11 @@ export class OkestraLlmService {
         `userType=${threadPayload.userContext.userType}`,
     );
 
-    // Call vLLM directly (OpenAI-compatible /v1/chat/completions) with
-    // bounded timeout + retry so transient connect blips don't surface as outages.
-    const data = await this.callVllmChat({
-      model: 'hugging-quants/Meta-Llama-3.1-8B-Instruct-AWQ-INT4',
-      messages: [
-        { role: 'system', content: OKESTRA_SYSTEM_PROMPT },
-        {
-          role: 'user',
-          content: JSON.stringify(threadPayload),
-        },
-      ],
-      max_tokens: 1024,
-      temperature: 0.3,
-    });
+    const messages = [
+      { role: 'system', content: OKESTRA_SYSTEM_PROMPT },
+      { role: 'user', content: JSON.stringify(threadPayload) },
+    ];
+    const data = await this.complete(messages);
 
     if (data.error) {
       throw new Error(`LLM Error: ${data.error.message || String(data.error)}`);
@@ -171,6 +175,64 @@ export class OkestraLlmService {
       );
       return this.getFallbackResponse();
     }
+  }
+
+  /**
+   * DeepSeek on Together first; the self-hosted vLLM only if Together is not configured or fails.
+   */
+  private async complete(messages: { role: string; content: string }[]): Promise<any> {
+    if (this.togetherKey) {
+      try {
+        return await this.callTogetherChat(messages);
+      } catch (err: any) {
+        this.logger.warn(
+          `Together (${this.togetherModel}) failed, falling back to vLLM: ${err?.message || String(err)}`,
+        );
+      }
+    }
+    // Bounded timeout + retry so transient connect blips don't surface as outages.
+    return this.callVllmChat({
+      model: 'hugging-quants/Meta-Llama-3.1-8B-Instruct-AWQ-INT4',
+      messages,
+      max_tokens: 1024,
+      temperature: 0.3,
+    });
+  }
+
+  private async callTogetherChat(messages: { role: string; content: string }[]): Promise<any> {
+    let lastErr: unknown;
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        const response = await fetch(`${this.togetherUrl}/chat/completions`, {
+          method: 'POST',
+          signal: AbortSignal.timeout(this.TOGETHER_TIMEOUT_MS),
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${this.togetherKey}`,
+          },
+          body: JSON.stringify({
+            model: this.togetherModel,
+            messages,
+            max_tokens: 1500,
+            temperature: 0.3,
+            response_format: { type: 'json_object' },
+            // DeepSeek-V4.1 thinks first by default, which eats max_tokens and cuts the JSON off.
+            reasoning: { enabled: false },
+          }),
+        });
+        if (!response.ok) {
+          const body = await response.text().catch(() => '');
+          throw new Error(`Together error ${response.status}: ${body.slice(0, 200)}`);
+        }
+        const data = await response.json();
+        if (!data?.choices?.[0]?.message?.content) throw new Error('Together returned no content');
+        return data;
+      } catch (err) {
+        lastErr = err;
+        if (attempt < 2) await new Promise((r) => setTimeout(r, 1000));
+      }
+    }
+    throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
   }
 
   /**
@@ -251,6 +313,8 @@ export class OkestraLlmService {
       .select('id, content, user_id, helpful_count, supportive_count')
       .eq('topic_id', topicId)
       .eq('is_removed', false)
+      .or('is_deleted.is.null,is_deleted.eq.false')
+      .or('is_hidden.is.null,is_hidden.eq.false')
       .order('created_at', { ascending: true })
       .limit(100);
 
@@ -302,6 +366,8 @@ export class OkestraLlmService {
       )
       .eq('nook_id', nookId)
       .eq('is_removed', false)
+      .or('is_deleted.is.null,is_deleted.eq.false')
+      .or('is_hidden.is.null,is_hidden.eq.false')
       .order('created_at', { ascending: true })
       .limit(100);
 
