@@ -15,6 +15,16 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Pool } from 'pg';
 import { getPool } from '../../../database/pg-client';
 import { CoachResourceLinks } from '../interfaces/coaching.types';
+// Plain helpers only (no feature module import): the admin geofence decides what the coach may
+// recommend, the same way it decides what the member can open.
+import { STAFF_ROLES } from '../../spaces/spaces.constants';
+import { GeofenceSettings, geofenceSettings } from '../../geo/geofence-settings';
+import {
+  ViewerGeo,
+  insideFence,
+  sectionOpen,
+  viewerGeo,
+} from '../../geo/geo-match';
 
 export interface CoachResources {
   mentors: { handle: string; expertise: string; bio: string; userId: string }[];
@@ -72,16 +82,36 @@ export class CoachResourceService {
     const search = buildSearch(query);
     if (!search) return EMPTY;
     try {
+      const [geo, settings] = await Promise.all([
+        this.viewer(userId),
+        geofenceSettings(),
+      ]);
+      const open = (s: 'mentorship' | 'feed_posts') =>
+        sectionOpen(geo, settings, s);
       const [mentors, topics, posts] = await Promise.all([
-        this.mentors(userId, search),
-        this.topics(userId, search),
-        this.posts(search),
+        open('mentorship') ? this.mentors(userId, search) : [],
+        this.topics(userId, search, geo, settings),
+        open('feed_posts') ? this.posts(search) : [],
       ]);
       return { mentors, topics, posts };
     } catch (err) {
       this.logger.warn(`resource search failed: ${String(err)}`);
       return EMPTY;
     }
+  }
+
+  // Where the member is (profile and IP), for the admin's geofence.
+  private async viewer(userId: string): Promise<ViewerGeo> {
+    const { rows } = await this.pool.query(
+      'SELECT role, country_code, last_ip_country FROM user_profiles WHERE id = $1',
+      [userId],
+    );
+    const p = rows[0];
+    return viewerGeo({
+      country: p?.country_code ?? null,
+      lastIpCountry: p?.last_ip_country ?? null,
+      isStaff: STAFF_ROLES.includes(p?.role),
+    });
   }
 
   private async mentors(
@@ -128,10 +158,13 @@ export class CoachResourceService {
   private async topics(
     userId: string,
     q: string,
+    geo: ViewerGeo,
+    settings: GeofenceSettings,
   ): Promise<CoachResources['topics']> {
     const res = await this.pool.query(
-      `SELECT id, title, forum FROM (
+      `SELECT id, title, forum, is_global, allowed_countries, allowed_regions, geo_source FROM (
          SELECT t.id, t.title, f.name AS forum, t.created_at,
+                f.is_global, f.allowed_countries, f.allowed_regions, f.geo_source,
                 (t.forum_id IN (SELECT forum_id FROM forum_members WHERE user_id = $1)) AS mine,
                 ts_rank(
                   to_tsvector('english', t.title || ' ' || t.content || ' ' || array_to_string(t.tags, ' ')),
@@ -145,26 +178,39 @@ export class CoachResourceService {
               t.forum_id IN (SELECT forum_id FROM forum_members WHERE user_id = $1)
               OR f.is_global = true
             )
-            -- A Global forum limited to some countries only for members in those countries.
-            AND (
-              cardinality(f.allowed_countries) = 0
-              OR (SELECT upper(country_code)::text FROM user_profiles WHERE id = $1)
-                 = ANY (f.allowed_countries)
-            )
             AND to_tsvector('english',
                   t.title || ' ' || t.content || ' ' || array_to_string(t.tags, ' ')
                 ) @@ websearch_to_tsquery('english', $2)
        ) s
        WHERE rank >= $3
        ORDER BY mine DESC, rank DESC, created_at DESC
-       LIMIT 4`,
+       LIMIT 12`,
       [userId, q, TOPIC_FLOOR],
     );
-    return res.rows.map((r: any) => ({
-      title: r.title,
-      forum: r.forum,
-      topicId: r.id,
-    }));
+    // Global forums geofenced away from the member (whole section, or the forum's own regions
+    // or countries) are left out; a few extra rows are read so up to four remain.
+    const globalOpen = sectionOpen(geo, settings, 'global_forums');
+    return res.rows
+      .filter(
+        (r: any) =>
+          !r.is_global ||
+          (globalOpen &&
+            insideFence(
+              geo,
+              {
+                regions: r.allowed_regions,
+                countries: r.allowed_countries,
+                source: r.geo_source,
+              },
+              settings.ip_enabled,
+            )),
+      )
+      .slice(0, 4)
+      .map((r: any) => ({
+        title: r.title,
+        forum: r.forum,
+        topicId: r.id,
+      }));
   }
 
   private async posts(q: string): Promise<CoachResources['posts']> {

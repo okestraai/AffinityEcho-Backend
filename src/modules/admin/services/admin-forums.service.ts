@@ -13,6 +13,8 @@ import { buildMeta, parsePagination } from '../admin.helpers';
 import { AdminUsersService } from './admin-users.service';
 import PDFDocument from 'pdfkit';
 import { isISO31661Alpha2 } from 'class-validator';
+import { isRegion } from '../../../common/geo/regions';
+import { GEO_SOURCES, GeoSource } from '../../geo/geofence-settings';
 import { likeText } from '../../../database/query-builder';
 import { OTHERS_SPACE, STUDENTS_SPACE } from '../../spaces/spaces.constants';
 import { isReservedSpaceName } from '../../../common/constants/onboarding-options';
@@ -42,6 +44,58 @@ export function parseAllowedCountries(value: unknown): string[] | undefined {
   return codes.sort();
 }
 
+// Regions (continents) a Global forum is limited to. [] means every region.
+export function parseAllowedRegions(value: unknown): string[] | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return [];
+  if (!Array.isArray(value))
+    throw new BadRequestException('allowed_regions must be a list of region codes');
+  const codes = [
+    ...new Set(value.map((c) => (typeof c === 'string' ? c.trim().toUpperCase() : ''))),
+  ];
+  const bad = codes.filter((c) => !isRegion(c));
+  if (bad.length)
+    throw new BadRequestException(`Unknown region: ${bad.join(', ') || '(blank)'}`);
+  return codes.sort();
+}
+
+// A forum's geofence fields, checked against what is already saved: region-level or
+// country-level (never both), Global forums only, and a known location source.
+export function parseForumGeofence(
+  body: Record<string, unknown>,
+  current: {
+    is_global?: boolean | null;
+    is_other_topics?: boolean | null;
+    allowed_countries?: string[] | null;
+    allowed_regions?: string[] | null;
+  },
+): { allowed_countries?: string[]; allowed_regions?: string[]; geo_source?: string } {
+  const out: { allowed_countries?: string[]; allowed_regions?: string[]; geo_source?: string } = {};
+  const countries = parseAllowedCountries(body.allowed_countries);
+  const regions = parseAllowedRegions(body.allowed_regions);
+  if (countries !== undefined) out.allowed_countries = countries;
+  if (regions !== undefined) out.allowed_regions = regions;
+  if (body.geo_source !== undefined) {
+    if (!GEO_SOURCES.includes(body.geo_source as GeoSource))
+      throw new BadRequestException('geo_source must be profile, ip or either');
+    out.geo_source = body.geo_source as string;
+  }
+  const finalCountries = countries ?? current.allowed_countries ?? [];
+  const finalRegions = regions ?? current.allowed_regions ?? [];
+  if (finalCountries.length && finalRegions.length)
+    throw new BadRequestException(
+      'Limit a forum by regions or by countries, not both',
+    );
+  if (
+    (finalCountries.length || finalRegions.length) &&
+    (!current.is_global || current.is_other_topics)
+  )
+    throw new BadRequestException(
+      'Only Global forums can be limited to regions or countries',
+    );
+  return out;
+}
+
 // "global" or an empty value means Global; anything else is a company space or Students.
 export function spaceName(space?: string | null): string | null {
   const name = (space ?? '').trim();
@@ -66,7 +120,7 @@ export class AdminForumsService {
     let q = this.admin
       .from('forums')
       .select(
-        'id, name, description, icon, category, is_global, is_shared, is_other_topics, allowed_countries, sort_order, company_name, company_id, member_count, topic_count, moderators, rules, is_locked, is_hidden, created_at',
+        'id, name, description, icon, category, is_global, is_shared, is_other_topics, allowed_countries, allowed_regions, geo_source, sort_order, company_name, company_id, member_count, topic_count, moderators, rules, is_locked, is_hidden, created_at',
         { count: 'exact' },
       )
       .is('deleted_at', null);
@@ -169,11 +223,11 @@ export class AdminForumsService {
       throw new BadRequestException(
         'Only Global forums can be featured in every space',
       );
-    const allowedCountries = parseAllowedCountries(body.allowed_countries) ?? [];
-    if (allowedCountries.length && !where.is_global)
-      throw new BadRequestException(
-        'Only Global forums can be limited to countries',
-      );
+    const geofence = parseForumGeofence(body, {
+      is_global: where.is_global,
+      is_other_topics: false,
+    });
+    const allowedCountries = geofence.allowed_countries ?? [];
     await this.assertNameFree(where, forumName);
     const sortOrder = (await this.lastSortOrder(where)) + 1;
 
@@ -187,6 +241,8 @@ export class AdminForumsService {
         ...where,
         is_shared: isFeatured,
         allowed_countries: allowedCountries,
+        allowed_regions: geofence.allowed_regions ?? [],
+        geo_source: geofence.geo_source ?? 'profile',
         company_id: company_id ?? null,
         rules: rules ?? [],
         moderators: moderator_ids ?? [],
@@ -251,14 +307,8 @@ export class AdminForumsService {
       throw new BadRequestException(
         'Only Global forums can be featured in every space',
       );
-    const allowedCountries = parseAllowedCountries(body.allowed_countries);
-    if (
-      allowedCountries?.length &&
-      (!current.is_global || current.is_other_topics)
-    )
-      throw new BadRequestException(
-        'Only Global forums can be limited to countries',
-      );
+    const geofence = parseForumGeofence(body, current);
+    const allowedCountries = geofence.allowed_countries;
     const renaming =
       body.name !== undefined &&
       (typeof body.name !== 'string' || body.name.trim() !== current.name);
@@ -290,8 +340,7 @@ export class AdminForumsService {
     if (body.is_locked !== undefined) update.is_locked = body.is_locked;
     if (body.is_hidden !== undefined) update.is_hidden = body.is_hidden;
     if (body.featured !== undefined) update.is_shared = body.featured;
-    if (allowedCountries !== undefined)
-      update.allowed_countries = allowedCountries;
+    Object.assign(update, geofence);
 
     const action =
       body.is_locked !== undefined
@@ -323,9 +372,7 @@ export class AdminForumsService {
       'forum',
       forumId,
       undefined,
-      allowedCountries !== undefined
-        ? { allowed_countries: allowedCountries }
-        : {},
+      Object.keys(geofence).length ? geofence : {},
       ip,
     );
     return { success: true, data };
@@ -579,7 +626,7 @@ export class AdminForumsService {
   private async getForum(forumId: string) {
     const { data, error } = await this.admin
       .from('forums')
-      .select('id, name, company_name, is_global, is_shared, is_other_topics')
+      .select('id, name, company_name, is_global, is_shared, is_other_topics, allowed_countries, allowed_regions')
       .eq('id', forumId)
       .is('deleted_at', null)
       .maybeSingle();

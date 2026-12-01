@@ -113,6 +113,11 @@ export class FeedsService {
         // Every feed view is limited to the member's own spaces, not only the company view.
         const viewer = await this.spaces.forUser(userId);
         const userCompanyList: string[] = viewer.spaces;
+        // Sections admins geofenced away from this member are left out of the feed.
+        const [publicPostsOpen, nooksOpen] = await Promise.all([
+          this.spaces.sectionOpen(viewer, 'feed_posts'),
+          this.spaces.sectionOpen(viewer, 'nooks'),
+        ]);
         if (company)
           this.spaces.assertInSpace(viewer, userId, company, 'feed.company');
 
@@ -132,6 +137,7 @@ export class FeedsService {
               followingIds,
               trendingCutoff,
               userCompanyList,
+              publicPostsOpen,
             ),
           );
         }
@@ -155,8 +161,9 @@ export class FeedsService {
           );
         }
         if (
-          contentType === ContentTypeFilter.ALL ||
-          contentType === ContentTypeFilter.NOOK
+          nooksOpen &&
+          (contentType === ContentTypeFilter.ALL ||
+            contentType === ContentTypeFilter.NOOK)
         ) {
           contentFetchers.push(
             this.getNookMessages(
@@ -291,6 +298,8 @@ export class FeedsService {
     followingIds?: string[] | null,
     trendingCutoff?: string | null,
     userCompanyList?: string[] | null,
+    // False when admins geofenced public feed posts away from this member: company posts only.
+    publicPostsOpen = true,
   ): Promise<FeedItem[]> {
     let query = this.admin
       .from('feed_posts')
@@ -338,6 +347,7 @@ export class FeedsService {
         spaceFilter('visibility.neq.company', userCompanyList ?? []),
       );
     }
+    if (!publicPostsOpen) query = query.eq('visibility', 'company');
     if (filter === FeedFilter.FOLLOWING) {
       if (followingIds && followingIds.length > 0) {
         query = query.in('user_id', followingIds);

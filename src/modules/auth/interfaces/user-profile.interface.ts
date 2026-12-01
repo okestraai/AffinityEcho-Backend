@@ -60,4 +60,7 @@ export interface UserProfileResponse {
 
   // Admin permissions (only present for admin role; null for super_admin; undefined for other roles)
   permissions?: string[] | null;
+  // Sections the admin's geofence leaves open to this member (global_forums, nooks, events,
+  // feed_posts, mentorship, referrals). A missing key means open.
+  sections?: Record<string, boolean>;
 }

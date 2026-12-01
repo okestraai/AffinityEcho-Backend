@@ -38,9 +38,11 @@ import {
   UpdateConnectionProgressDto,
   AddConnectionNotesDto,
 } from '../dto/connection.dto';
-import { RequestIdentityRevealDto } from '../dto/identity-reveal.dto';
+import { RequestIdentityRevealDto } from '../dto/identity-reveal.dto';
+import { GeoSection } from '../../geo/geo-section.decorator';
 
 @ApiTags('Referrals')
+@GeoSection('referrals')
 @Controller('referrals')
 @UseGuards(JwtAuthGuard)
 @ApiBearerAuth('access-token')

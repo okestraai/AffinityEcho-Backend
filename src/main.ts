@@ -18,6 +18,7 @@ import { LoggingInterceptor } from './common/interceptors/logger.interceptor';
 import { CORS_CONFIG } from './common/config/cors.config';
 import logger from './common/utils/logger.util';
 import { IoAdapter } from '@nestjs/platform-socket.io';
+import { geoContextMiddleware } from './common/geo/request-geo';
 import { ServerOptions } from 'socket.io';
 import type { Socket as EngineSocket } from 'engine.io';
 
@@ -134,6 +135,9 @@ async function bootstrap() {
   app.enableVersioning({
     type: VersioningType.URI,
   });
+
+  // IP location (Cloudflare headers) for the rest of the request, for geofencing.
+  app.use(geoContextMiddleware);
 
   // COOKIE PARSER (required for CSRF)
   app.use(cookieParser());

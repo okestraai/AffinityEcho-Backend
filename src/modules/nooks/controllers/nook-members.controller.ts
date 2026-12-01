@@ -24,8 +24,10 @@ import { NookActiveGuard } from '../guards/nook-active.guard';
 import { PermissionGuard } from '../../../common/guards/permission.guard';
 import { RequirePermission } from '../../../common/decorators/require-permission.decorator';
 
-import { SpacesService } from '../../spaces/spaces.service';
+import { SpacesService } from '../../spaces/spaces.service';
+import { GeoSection } from '../../geo/geo-section.decorator';
 @ApiTags('Nook Members')
+@GeoSection('nooks')
 @Controller('nooks/:id/members')
 @ApiBearerAuth('access-token')
 @UseGuards(JwtAuthGuard)

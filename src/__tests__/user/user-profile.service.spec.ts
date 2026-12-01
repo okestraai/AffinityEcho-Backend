@@ -94,6 +94,7 @@ describe('UserProfileService', () => {
       forUser: jest.fn().mockResolvedValue({ company: null, spaces: [], isStudent: false, isStaff: false, country: null }),
       hiddenForumIds: jest.fn().mockResolvedValue([]),
       unseenForumIds: jest.fn().mockResolvedValue([]),
+      sectionOpen: jest.fn().mockResolvedValue(true),
       canSee: jest.fn((user: any, item: any) =>
         item.company_name ? user.spaces.includes(item.company_name) : item.scope !== 'local'),
     };

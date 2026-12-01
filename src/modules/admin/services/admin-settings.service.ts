@@ -1,4 +1,5 @@
-import { Injectable, BadRequestException } from '@nestjs/common';
+import { Injectable, BadRequestException, Optional } from '@nestjs/common';
+import { RedisService } from '../../../common/services/redis.service';
 import { ConfigService } from '@nestjs/config';
 import { supabaseAdmin } from '../../../database/supabase.client';
 import { getPool } from '../../../database/pg-client';
@@ -12,6 +13,11 @@ import {
   clearEventSettingsCache,
 } from '../../events/event-settings';
 import { coverBucketStatus } from '../../events/cover-bucket';
+import {
+  GEOFENCE_DEFAULTS,
+  checkGeofenceSettings,
+  clearGeofenceSettingsCache,
+} from '../../geo/geofence-settings';
 
 const VALID_KEYS = [
   'general',
@@ -20,6 +26,7 @@ const VALID_KEYS = [
   'moderation',
   'events',
   'storage',
+  'geofence',
 ] as const;
 type SettingKey = (typeof VALID_KEYS)[number];
 
@@ -30,6 +37,7 @@ export class AdminSettingsService {
   constructor(
     private config: ConfigService,
     private adminUsers: AdminUsersService,
+    @Optional() private redis?: RedisService,
   ) {
     this.admin = supabaseAdmin(config);
   }
@@ -45,10 +53,11 @@ export class AdminSettingsService {
     const settings: Record<string, any> = {
       events: { ...EVENT_DEFAULTS },
       storage: { ...STORAGE_DEFAULTS },
+      geofence: { ...GEOFENCE_DEFAULTS, rules: [] },
     };
     for (const row of data ?? []) {
       settings[row.key] =
-        row.key === 'events' || row.key === 'storage'
+        row.key === 'events' || row.key === 'storage' || row.key === 'geofence'
           ? { ...settings[row.key], ...row.value }
           : row.value;
     }
@@ -81,6 +90,8 @@ export class AdminSettingsService {
         value,
         coverBucketStatus(this.config).bucketReady,
       );
+    // Geofence rules decide who sees whole sections, so they are checked strictly too.
+    if (key === 'geofence') value = checkGeofenceSettings(value);
 
     // Merged inside the database in one step, so two admins saving at once both keep their change.
     let data: {
@@ -104,6 +115,16 @@ export class AdminSettingsService {
       throw new BadRequestException('Could not save the settings');
     }
     if (key === 'events' || key === 'storage') clearEventSettingsCache();
+    if (key === 'geofence') {
+      clearGeofenceSettingsCache();
+      // Cached topic lists and feeds were built under the old rules.
+      try {
+        await this.redis?.delPattern('topics:*');
+        await this.redis?.delPattern('feeds:*');
+      } catch {
+        // They expire on their own within minutes.
+      }
+    }
 
     await this.adminUsers.logAction(
       adminId,

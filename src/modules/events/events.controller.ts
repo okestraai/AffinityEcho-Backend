@@ -44,11 +44,13 @@ import {
   RevealDto,
   ReportEventDto,
   UpdateEventDto,
-} from './dto/event.dto';
+} from './dto/event.dto';
+import { GeoSection } from '../geo/geo-section.decorator';
 
 const SLUG = /^[a-z0-9-]{3,80}$/;
 
 @ApiTags('Events')
+@GeoSection('events')
 @Controller('events')
 export class EventsController {
   constructor(private readonly events: EventsService) {}

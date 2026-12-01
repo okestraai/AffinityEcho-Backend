@@ -14,10 +14,12 @@ const IP_SALT = process.env.ANALYTICS_IP_SALT || '';
 const BOT_RE =
   /bot|crawler|spider|crawling|slurp|mediapartners|facebookexternalhit|embedly|quora link preview|whatsapp|telegrambot|preview|scrapy|python-requests|axios|curl|wget|headless|lighthouse|pingdom|uptime/i;
 
+// The visitor's IP. The API is only reachable through the Cloudflare Tunnel, which sets
+// CF-Connecting-IP; the first X-Forwarded-For entry is whatever the client sent, so it is not used.
 export function clientIp(req: any): string | undefined {
-  const fwd = req?.headers?.['x-forwarded-for'];
-  const first = typeof fwd === 'string' ? fwd.split(',')[0]?.trim() : undefined;
-  return first || req?.socket?.remoteAddress || undefined;
+  const cf = req?.headers?.['cf-connecting-ip'];
+  if (typeof cf === 'string' && cf.trim()) return cf.trim();
+  return req?.socket?.remoteAddress || undefined;
 }
 
 export function hashIp(ip?: string): string | null {

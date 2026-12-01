@@ -23,6 +23,7 @@ import { FeedsModule } from './modules/feeds/feeds.module';
 import { AdminModule } from './modules/admin/admin.module';
 import { RedisModule } from './common/services/redis.module';
 import { CompaniesModule } from './modules/companies/companies.module';
+import { GeoModule } from './modules/geo/geo.module';
 import { BullModule } from '@nestjs/bullmq';
 import { getBullConfig } from './config/bull.config';
 import { ScheduleModule } from '@nestjs/schedule';
@@ -81,6 +82,7 @@ import { AnalyticsModule } from './modules/analytics/analytics.module';
     CoachingModule,
     AnalyticsModule,
     CompaniesModule,
+    GeoModule,
   ],
   controllers: [AppController],
   providers: [

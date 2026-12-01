@@ -24,9 +24,11 @@ import {
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../../../common/decorators/current-user.decorator';
 import { MentorshipBookmarksService } from '../services/mentorship-bookmarks.service';
-import { BookmarkDto } from '../dto/bookmark.dto';
+import { BookmarkDto } from '../dto/bookmark.dto';
+import { GeoSection } from '../../geo/geo-section.decorator';
 
 @ApiTags('Mentorship - Bookmarks')
+@GeoSection('mentorship')
 @Controller('mentorship/bookmarks')
 @ApiBearerAuth('access-token')
 @UseGuards(JwtAuthGuard)

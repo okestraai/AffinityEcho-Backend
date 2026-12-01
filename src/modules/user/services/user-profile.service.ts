@@ -38,16 +38,29 @@ export class UserProfileService {
     const mine = viewer.spaces.length
       ? `,company_name.in.(${viewer.spaces.map(filterValue).join(',')})`
       : '';
-    const hidden = await this.spaces.hiddenForumIds(viewer);
+    const [hidden, postsOpen, nooksOpen] = await Promise.all([
+      this.spaces.hiddenForumIds(viewer),
+      this.spaces.sectionOpen(viewer, 'feed_posts'),
+      this.spaces.sectionOpen(viewer, 'nooks'),
+    ]);
+    // Matches nothing: a section geofenced away from the viewer shows none of its content.
+    const nothing = 'id.is.null';
     return {
       // Forums limited to countries the viewer isn't in; never empty, so NOT IN stays valid.
       hiddenForums: hidden.length ? hidden : [NO_FORUM],
-      posts: viewer.isStaff ? undefined : `visibility.neq.company${mine}`,
+      posts: viewer.isStaff
+        ? undefined
+        : postsOpen
+          ? `visibility.neq.company${mine}`
+          : // Public posts are geofenced away; posts in the viewer's own spaces still show.
+            mine.slice(1) || nothing,
       // Topics in a space are marked local; an old local topic with no space stays hidden.
       topics: viewer.isStaff ? undefined : `scope.eq.global${mine}`,
       places: viewer.isStaff
         ? undefined
-        : `scope.eq.global,company_name.is.null${mine}`,
+        : nooksOpen
+          ? `scope.eq.global,company_name.is.null${mine}`
+          : nothing,
       viewer,
     };
   }

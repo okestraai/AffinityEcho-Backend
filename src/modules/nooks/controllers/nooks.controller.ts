@@ -28,9 +28,11 @@ import { CurrentUser } from '../../../common/decorators/current-user.decorator';
 import { NookActiveGuard } from '../guards/nook-active.guard';
 import { NookCreatorGuard } from '../guards/nook-creator.guard';
 import { LockNookDto } from '../dto/lock-nook.dto';
-import { MSG } from '../../../common/constants/messages';
+import { MSG } from '../../../common/constants/messages';
+import { GeoSection } from '../../geo/geo-section.decorator';
 
 @ApiTags('Nooks')
+@GeoSection('nooks')
 @Controller('nooks')
 @ApiBearerAuth('access-token')
 @UseGuards(JwtAuthGuard)
