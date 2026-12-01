@@ -14,6 +14,7 @@ import { filterValue } from '../../../database/query-builder';
 import { SpacesService, type UserSpaces } from '../../spaces/spaces.service';
 import { canSeeActivity } from '../../../common/utils/activity-access';
 import { isUUID } from 'class-validator';
+import { CONTENT_ORIGIN, fenceExpr } from '../../geo/geo-content';
 
 // Matches no forum: keeps `forum_id NOT IN (...)` valid when nothing is hidden.
 const NO_FORUM = '00000000-0000-0000-0000-000000000000';
@@ -38,29 +39,25 @@ export class UserProfileService {
     const mine = viewer.spaces.length
       ? `,company_name.in.(${viewer.spaces.map(filterValue).join(',')})`
       : '';
-    const [hidden, postsOpen, nooksOpen] = await Promise.all([
+    const [hidden, postFence, topicFence, nookFence] = await Promise.all([
       this.spaces.hiddenForumIds(viewer),
-      this.spaces.sectionOpen(viewer, 'feed_posts'),
-      this.spaces.sectionOpen(viewer, 'nooks'),
+      this.spaces.fenceFor(viewer, 'feed_posts'),
+      this.spaces.fenceFor(viewer, 'global_forums'),
+      this.spaces.fenceFor(viewer, 'nooks'),
     ]);
-    // Matches nothing: a section geofenced away from the viewer shows none of its content.
-    const nothing = 'id.is.null';
     return {
       // Forums limited to countries the viewer isn't in; never empty, so NOT IN stays valid.
       hiddenForums: hidden.length ? hidden : [NO_FORUM],
-      posts: viewer.isStaff
-        ? undefined
-        : postsOpen
-          ? `visibility.neq.company${mine}`
-          : // Public posts are geofenced away; posts in the viewer's own spaces still show.
-            mine.slice(1) || nothing,
+      // Public content from outside the viewer's geofence bubble isn't shown on profiles.
+      postsFence: fenceExpr(postFence, CONTENT_ORIGIN, 'visibility.eq.company'),
+      topicsFence: fenceExpr(topicFence, CONTENT_ORIGIN, 'scope.neq.global'),
+      placesFence: fenceExpr(nookFence, CONTENT_ORIGIN, 'scope.eq.company'),
+      posts: viewer.isStaff ? undefined : `visibility.neq.company${mine}`,
       // Topics in a space are marked local; an old local topic with no space stays hidden.
       topics: viewer.isStaff ? undefined : `scope.eq.global${mine}`,
       places: viewer.isStaff
         ? undefined
-        : nooksOpen
-          ? `scope.eq.global,company_name.is.null${mine}`
-          : nothing,
+        : `scope.eq.global,company_name.is.null${mine}`,
       viewer,
     };
   }
@@ -421,6 +418,7 @@ export class UserProfileService {
         .eq('is_archived', false)
         .or('is_hidden.is.null,is_hidden.eq.false')
         .or(only?.posts)
+        .or(only?.postsFence)
         .order('created_at', { ascending: false })
         .limit(5),
 
@@ -433,6 +431,7 @@ export class UserProfileService {
         .or('is_hidden.is.null,is_hidden.eq.false')
         .or('is_deleted.is.null,is_deleted.eq.false')
         .or(only?.topics)
+        .or(only?.topicsFence)
         .not('forum_id', 'in', only?.hiddenForums ?? [NO_FORUM])
         .order('created_at', { ascending: false })
         .limit(5),
@@ -448,6 +447,7 @@ export class UserProfileService {
         .or('is_hidden.is.null,is_hidden.eq.false')
         .is('deleted_at', null)
         .or(only?.places)
+        .or(only?.placesFence)
         .order('created_at', { ascending: false })
         .limit(5),
 
@@ -731,6 +731,7 @@ export class UserProfileService {
         .eq('is_archived', false)
         .or('is_hidden.is.null,is_hidden.eq.false')
         .or(only?.posts)
+        .or(only?.postsFence)
         .limit(100),
       this.admin
         .from('forum_topics')
@@ -739,6 +740,7 @@ export class UserProfileService {
         .or('is_hidden.is.null,is_hidden.eq.false')
         .or('is_deleted.is.null,is_deleted.eq.false')
         .or(only?.topics)
+        .or(only?.topicsFence)
         .not('forum_id', 'in', only?.hiddenForums ?? [NO_FORUM])
         .limit(100),
     ]);
@@ -1208,6 +1210,7 @@ export class UserProfileService {
               .eq('is_archived', false)
               .or('is_hidden.is.null,is_hidden.eq.false')
               .or(only?.posts)
+              .or(only?.postsFence)
               .order('created_at', { ascending: false })
               .range(perSourceOffset, perSourceOffset + perSourceLimit - 1)
           : Promise.resolve({ data: null, count: 0 }),
@@ -1222,6 +1225,7 @@ export class UserProfileService {
               .or('is_hidden.is.null,is_hidden.eq.false')
               .or('is_deleted.is.null,is_deleted.eq.false')
               .or(only?.topics)
+              .or(only?.topicsFence)
               .not('forum_id', 'in', only?.hiddenForums ?? [NO_FORUM])
               .order('created_at', { ascending: false })
               .range(perSourceOffset, perSourceOffset + perSourceLimit - 1)
@@ -1239,6 +1243,7 @@ export class UserProfileService {
               .or('is_hidden.is.null,is_hidden.eq.false')
               .is('deleted_at', null)
               .or(only?.places)
+              .or(only?.placesFence)
               .order('created_at', { ascending: false })
               .range(perSourceOffset, perSourceOffset + perSourceLimit - 1)
           : Promise.resolve({ data: null, count: 0 }),

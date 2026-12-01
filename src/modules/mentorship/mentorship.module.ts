@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { SpacesModule } from '../spaces/spaces.module';
 import { ConfigModule } from '@nestjs/config';
 import { MentorshipProfileController } from './controllers/mentorship-profile.controller';
 import { MentorshipRequestsController } from './controllers/mentorship-requests.controller';
@@ -23,7 +24,7 @@ import { NotificationsModule } from '../notifications/notifications.module';
 import { EncryptionModule } from '../encryption/encryption.module';
 
 @Module({
-  imports: [ConfigModule, NotificationsModule, EncryptionModule],
+  imports: [ConfigModule, NotificationsModule, EncryptionModule, SpacesModule],
   controllers: [
     MentorshipProfileController,
     MentorshipRequestsController,

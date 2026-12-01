@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { randomInt } from 'crypto';
@@ -23,6 +24,8 @@ import { cleanCover } from './event-cover';
 import { coverBucketFrom, type CoverBucket } from './cover-bucket';
 import { eventSettings, eventSettingsNow } from './event-settings';
 import { trackServerEvent } from '../analytics/server-events';
+import { fenceAllows, requestOrigin } from '../geo/geo-content';
+import { SpacesService } from '../spaces/spaces.service';
 
 // Details that belong to one mode and are cleared when the event no longer uses it.
 // Events no member sees: removed by a moderator or deleted by the host.
@@ -73,6 +76,8 @@ export class EventsService {
     config: ConfigService,
     private readonly encryption: EncryptionUtil,
     private readonly notices: EventNoticesService,
+    // Optional so the events module never depends on geofencing to start.
+    @Optional() private readonly spaces?: SpacesService,
   ) {
     this.admin = supabaseAdmin(config);
     this.bucket = coverBucketFrom(config);
@@ -153,7 +158,12 @@ export class EventsService {
     for (let attempt = 0; attempt < 3; attempt++) {
       const { data, error } = await this.admin
         .from('events')
-        .insert({ ...row, host_id: hostId, slug: makeSlug(dto.title) })
+        .insert({
+          ...row,
+          ...requestOrigin(),
+          host_id: hostId,
+          slug: makeSlug(dto.title),
+        })
         .select(ALL_COLUMNS)
         .single();
       if (!error) {
@@ -350,6 +360,7 @@ export class EventsService {
   // The public page: venue name and city, never the address or join link.
   async publicView(slug: string, viewerId?: string) {
     const event = await this.bySlug(slug);
+    await this.assertFenced(event, viewerId);
     this.admin
       .from('event_views')
       .insert({ event_id: event.id, user_id: viewerId ?? null })
@@ -360,6 +371,7 @@ export class EventsService {
   // What a signed-in member sees: the full details if they are a guest or the host.
   async memberView(slug: string, userId: string) {
     const event = await this.bySlug(slug, true);
+    await this.assertFenced(event, userId);
     const { data: reg } = await this.admin
       .from('event_registrations')
       .select(
@@ -396,6 +408,7 @@ export class EventsService {
 
   async register(userId: string, slug: string, dto: RegisterDto) {
     const event = await this.bySlug(slug, true);
+    await this.assertFenced(event, userId);
     if (event.status !== 'published')
       throw new ConflictException('This event was cancelled');
     const now = Date.now();
@@ -770,6 +783,21 @@ export class EventsService {
     if (!data || HIDDEN_STATUSES.includes(data.status))
       throw new NotFoundException('Event not found');
     return data;
+  }
+
+  // An event from outside the viewer's geofence bubble doesn't exist for them; the host always
+  // sees their own. A signed-out visitor is placed by the request's IP location.
+  private async assertFenced(event: { id: string; host_id?: string }, viewerId?: string) {
+    if (!this.spaces || (viewerId && event.host_id === viewerId)) return;
+    const viewer = viewerId ? await this.spaces.forUser(viewerId) : null;
+    const fence = await this.spaces.fenceFor(viewer, 'events');
+    if (!fence) return;
+    const { data } = await this.admin
+      .from('events')
+      .select('origin_profile_country, origin_ip_country')
+      .eq('id', event.id)
+      .maybeSingle();
+    if (!fenceAllows(data ?? {}, fence)) throw new NotFoundException('Event not found');
   }
 
   private async hostEvent(hostId: string, eventId: string) {

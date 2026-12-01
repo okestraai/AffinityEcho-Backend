@@ -15,16 +15,17 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Pool } from 'pg';
 import { getPool } from '../../../database/pg-client';
 import { CoachResourceLinks } from '../interfaces/coaching.types';
-// Plain helpers only (no feature module import): the admin geofence decides what the coach may
-// recommend, the same way it decides what the member can open.
+// Plain helpers only (no feature module import): the admin's content geofence limits what the
+// coach may recommend the same way it limits what the member sees.
 import { STAFF_ROLES } from '../../spaces/spaces.constants';
-import { GeofenceSettings, geofenceSettings } from '../../geo/geofence-settings';
+import { geofenceSettings } from '../../geo/geofence-settings';
+import { viewerGeo } from '../../geo/geo-match';
 import {
-  ViewerGeo,
-  insideFence,
-  sectionOpen,
-  viewerGeo,
-} from '../../geo/geo-match';
+  Fence,
+  MEMBER_ORIGIN,
+  contentFence,
+  fenceAllows,
+} from '../../geo/geo-content';
 
 export interface CoachResources {
   mentors: { handle: string; expertise: string; bio: string; userId: string }[];
@@ -82,16 +83,11 @@ export class CoachResourceService {
     const search = buildSearch(query);
     if (!search) return EMPTY;
     try {
-      const [geo, settings] = await Promise.all([
-        this.viewer(userId),
-        geofenceSettings(),
-      ]);
-      const open = (s: 'mentorship' | 'feed_posts') =>
-        sectionOpen(geo, settings, s);
+      const fences = await this.fences(userId);
       const [mentors, topics, posts] = await Promise.all([
-        open('mentorship') ? this.mentors(userId, search) : [],
-        this.topics(userId, search, geo, settings),
-        open('feed_posts') ? this.posts(search) : [],
+        this.mentors(userId, search, fences.mentors),
+        this.topics(userId, search, fences.topics),
+        this.posts(search, fences.posts),
       ]);
       return { mentors, topics, posts };
     } catch (err) {
@@ -100,30 +96,39 @@ export class CoachResourceService {
     }
   }
 
-  // Where the member is (profile and IP), for the admin's geofence.
-  private async viewer(userId: string): Promise<ViewerGeo> {
+  // The member's geofence for each kind of resource (null: nothing limits them).
+  private async fences(
+    userId: string,
+  ): Promise<{ mentors: Fence; topics: Fence; posts: Fence }> {
     const { rows } = await this.pool.query(
       'SELECT role, country_code, last_ip_country FROM user_profiles WHERE id = $1',
       [userId],
     );
     const p = rows[0];
-    return viewerGeo({
+    const viewer = viewerGeo({
       country: p?.country_code ?? null,
       lastIpCountry: p?.last_ip_country ?? null,
       isStaff: STAFF_ROLES.includes(p?.role),
     });
+    const settings = await geofenceSettings();
+    return {
+      mentors: contentFence(viewer, settings, 'mentorship'),
+      topics: contentFence(viewer, settings, 'global_forums'),
+      posts: contentFence(viewer, settings, 'feed_posts'),
+    };
   }
 
   private async mentors(
     userId: string,
     q: string,
+    fence: Fence = null,
   ): Promise<CoachResources['mentors']> {
     // Match on SKILL TAGS (expertise/industries/job_title) — NOT the free-text
     // bio, whose prose produces weak, off-topic matches. Then keep only results
     // above the relevance floor.
     const res = await this.pool.query(
-      `SELECT id, username, expertise, bio FROM (
-         SELECT id, username,
+      `SELECT id, username, expertise, bio, country_code, last_ip_country FROM (
+         SELECT id, username, country_code, last_ip_country,
                 array_to_string(mentor_expertise, ', ') AS expertise,
                 left(coalesce(mentor_bio, ''), 140) AS bio,
                 mentorship_sessions_completed AS sessions,
@@ -144,10 +149,14 @@ export class CoachResourceService {
        ) s
        WHERE rank >= $3
        ORDER BY rank DESC, sessions DESC NULLS LAST
-       LIMIT 3`,
+       LIMIT 12`,
       [userId, q, MENTOR_FLOOR],
     );
-    return res.rows.map((r: any) => ({
+    // A few extra rows are read so up to three remain after the geofence.
+    const rows = res.rows
+      .filter((r: any) => fenceAllows(r, fence, MEMBER_ORIGIN))
+      .slice(0, 3);
+    return rows.map((r: any) => ({
       handle: r.username,
       expertise: r.expertise || '',
       bio: (r.bio || '').replace(/\s+/g, ' ').trim(),
@@ -158,13 +167,12 @@ export class CoachResourceService {
   private async topics(
     userId: string,
     q: string,
-    geo: ViewerGeo,
-    settings: GeofenceSettings,
+    fence: Fence = null,
   ): Promise<CoachResources['topics']> {
     const res = await this.pool.query(
-      `SELECT id, title, forum, is_global, allowed_countries, allowed_regions, geo_source FROM (
+      `SELECT id, title, forum, scope, origin_profile_country, origin_ip_country FROM (
          SELECT t.id, t.title, f.name AS forum, t.created_at,
-                f.is_global, f.allowed_countries, f.allowed_regions, f.geo_source,
+                t.scope, t.origin_profile_country, t.origin_ip_country,
                 (t.forum_id IN (SELECT forum_id FROM forum_members WHERE user_id = $1)) AS mine,
                 ts_rank(
                   to_tsvector('english', t.title || ' ' || t.content || ' ' || array_to_string(t.tags, ' ')),
@@ -178,45 +186,39 @@ export class CoachResourceService {
               t.forum_id IN (SELECT forum_id FROM forum_members WHERE user_id = $1)
               OR f.is_global = true
             )
+            -- A Global forum limited to some countries only for members in those countries.
+            AND (
+              cardinality(f.allowed_countries) = 0
+              OR (SELECT upper(country_code)::text FROM user_profiles WHERE id = $1)
+                 = ANY (f.allowed_countries)
+            )
             AND to_tsvector('english',
                   t.title || ' ' || t.content || ' ' || array_to_string(t.tags, ' ')
                 ) @@ websearch_to_tsquery('english', $2)
        ) s
        WHERE rank >= $3
        ORDER BY mine DESC, rank DESC, created_at DESC
-       LIMIT 12`,
+       LIMIT 16`,
       [userId, q, TOPIC_FLOOR],
     );
-    // Global forums geofenced away from the member (whole section, or the forum's own regions
-    // or countries) are left out; a few extra rows are read so up to four remain.
-    const globalOpen = sectionOpen(geo, settings, 'global_forums');
-    return res.rows
-      .filter(
-        (r: any) =>
-          !r.is_global ||
-          (globalOpen &&
-            insideFence(
-              geo,
-              {
-                regions: r.allowed_regions,
-                countries: r.allowed_countries,
-                source: r.geo_source,
-              },
-              settings.ip_enabled,
-            )),
-      )
-      .slice(0, 4)
-      .map((r: any) => ({
-        title: r.title,
-        forum: r.forum,
-        topicId: r.id,
-      }));
+    // Global topics follow the geofence; topics in the member's own spaces always count.
+    const rows = res.rows
+      .filter((r: any) => r.scope !== 'global' || fenceAllows(r, fence))
+      .slice(0, 4);
+    return rows.map((r: any) => ({
+      title: r.title,
+      forum: r.forum,
+      topicId: r.id,
+    }));
   }
 
-  private async posts(q: string): Promise<CoachResources['posts']> {
+  private async posts(
+    q: string,
+    fence: Fence = null,
+  ): Promise<CoachResources['posts']> {
     const res = await this.pool.query(
-      `SELECT id, snippet FROM (
-         SELECT id, left(content, 160) AS snippet,
+      `SELECT id, snippet, origin_profile_country, origin_ip_country FROM (
+         SELECT id, left(content, 160) AS snippet, origin_profile_country, origin_ip_country,
                 (likes_count + comments_count) AS pop,
                 ts_rank(to_tsvector('english', content || ' ' || array_to_string(tags, ' ')),
                         websearch_to_tsquery('english', $1)) AS rank
@@ -227,10 +229,11 @@ export class CoachResourceService {
        ) s
        WHERE rank >= $2
        ORDER BY rank DESC, pop DESC
-       LIMIT 2`,
+       LIMIT 8`,
       [q, POST_FLOOR],
     );
-    return res.rows.map((r: any) => ({
+    const rows = res.rows.filter((r: any) => fenceAllows(r, fence)).slice(0, 2);
+    return rows.map((r: any) => ({
       snippet: (r.snippet || '').replace(/\s+/g, ' ').trim(),
       postId: r.id,
     }));

@@ -27,8 +27,7 @@ import { QueryFeedDto } from '../dto/query-feed.dto';
 import { CreateFeedCommentDto } from '../dto/create-comment.dto';
 import { ShareFeedItemDto } from '../dto/share-feed-item.dto';
 
-import { SpacesService } from '../../spaces/spaces.service';
-import { GeoSection } from '../../geo/geo-section.decorator';
+import { SpacesService } from '../../spaces/spaces.service';
 @ApiTags('Feeds')
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard)
@@ -50,7 +49,6 @@ export class FeedsController {
   }
 
   // ============ STANDALONE POSTS ============
-  @GeoSection('feed_posts')
   @Post('posts')
   @ApiOperation({ summary: 'Create a standalone feed post' })
   @ApiBody({ type: CreatePostDto })
@@ -59,7 +57,6 @@ export class FeedsController {
     return this.feedPostsService.createPost(userId, dto);
   }
 
-  @GeoSection('feed_posts')
   @Get('posts/:postId')
   @ApiOperation({ summary: 'Get feed post by ID' })
   @ApiParam({ name: 'postId', description: 'Feed post ID' })
@@ -68,7 +65,6 @@ export class FeedsController {
     return this.feedPostsService.getPostById(postId, userId);
   }
 
-  @GeoSection('feed_posts')
   @Get('users/:userId/posts')
   @ApiOperation({ summary: 'Get posts by user' })
   @ApiParam({ name: 'userId', description: 'User ID' })
@@ -87,7 +83,6 @@ export class FeedsController {
     );
   }
 
-  @GeoSection('feed_posts')
   @Put('posts/:postId')
   @ApiOperation({ summary: 'Update feed post' })
   @ApiParam({ name: 'postId', description: 'Feed post ID' })
@@ -101,7 +96,6 @@ export class FeedsController {
     return this.feedPostsService.updatePost(postId, userId, dto);
   }
 
-  @GeoSection('feed_posts')
   @Delete('posts/:postId')
   @ApiOperation({ summary: 'Delete feed post' })
   @ApiParam({ name: 'postId', description: 'Feed post ID' })
@@ -110,7 +104,6 @@ export class FeedsController {
     return this.feedPostsService.deletePost(postId, userId);
   }
 
-  @GeoSection('feed_posts')
   @Post('posts/:postId/pin')
   @ApiOperation({ summary: 'Pin a feed post' })
   @ApiParam({ name: 'postId', description: 'Feed post ID' })
@@ -119,7 +112,6 @@ export class FeedsController {
     return this.feedPostsService.pinPost(postId, userId);
   }
 
-  @GeoSection('feed_posts')
   @Delete('posts/:postId/pin')
   @ApiOperation({ summary: 'Unpin a feed post' })
   @ApiParam({ name: 'postId', description: 'Feed post ID' })

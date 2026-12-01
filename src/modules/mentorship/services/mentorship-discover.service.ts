@@ -1,5 +1,5 @@
 // modules/mentorship/services/mentorship-discover.service.ts
-import { Injectable, BadRequestException } from '@nestjs/common';
+import { Injectable, BadRequestException, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { RedisService } from '../../../common/services/redis.service';
 import { EncryptionUtil } from '../../../common/utils/encryption.util';
@@ -9,6 +9,8 @@ import { MentorshipQueryDto } from '../dto/mentorship-query.dto';
 import { AFFINITY_GROUP_LABELS } from '../../../common/constants/affinity-groups';
 import logger from '../../../common/utils/logger.util';
 import { searchValue, likeText } from '../../../database/query-builder';
+import { Fence, MEMBER_ORIGIN, applyFence } from '../../geo/geo-content';
+import { SpacesService } from '../../spaces/spaces.service';
 
 @Injectable()
 export class MentorshipDiscoverService {
@@ -19,8 +21,16 @@ export class MentorshipDiscoverService {
     private redis: RedisService,
     private encryption: EncryptionUtil,
     private identityReveal: IdentityRevealUtil,
+    // Optional so mentorship never depends on geofencing to start.
+    @Optional() private spaces?: SpacesService,
   ) {
     this.admin = supabaseAdmin(config);
+  }
+
+  // The admin's content geofence for mentors: placed by their own profile and last IP country.
+  private async mentorFence(userId: string): Promise<Fence> {
+    if (!this.spaces) return null;
+    return this.spaces.fenceFor(await this.spaces.forUser(userId), 'mentorship');
   }
 
   async discoverProfiles(currentUserId: string, query: MentorshipQueryDto) {
@@ -204,6 +214,13 @@ export class MentorshipDiscoverService {
       // Calculate pagination
       const from = (page - 1) * limit;
       const to = from + limit - 1;
+
+      // Mentors from outside the member's geofence bubble aren't offered.
+      supabaseQuery = applyFence(
+        supabaseQuery,
+        await this.mentorFence(currentUserId),
+        MEMBER_ORIGIN,
+      );
 
       // Apply pagination
       supabaseQuery = supabaseQuery.range(from, to);
@@ -453,6 +470,7 @@ export class MentorshipDiscoverService {
       } else if (type === 'mentees') {
         query = query.or('mentoring_as.eq.mentee,mentoring_as.eq.both');
       }
+      query = applyFence(query, await this.mentorFence(currentUserId), MEMBER_ORIGIN);
 
       const { data: profiles, error } = await query;
 

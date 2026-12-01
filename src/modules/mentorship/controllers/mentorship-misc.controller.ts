@@ -31,11 +31,9 @@ import {
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../../../common/decorators/current-user.decorator';
 import { MentorshipProfileService } from '../services/mentorship-profile.service';
-import { MentorshipDiscoverService } from '../services/mentorship-discover.service';
-import { GeoSection } from '../../geo/geo-section.decorator';
+import { MentorshipDiscoverService } from '../services/mentorship-discover.service';
 
 @ApiTags('Mentorship - Miscellaneous')
-@GeoSection('mentorship')
 @Controller('mentorship')
 @ApiBearerAuth('access-token')
 @UseGuards(JwtAuthGuard)

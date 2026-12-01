@@ -3,6 +3,7 @@ import {
   NotFoundException,
   ForbiddenException,
   BadRequestException,
+  Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { supabaseAdmin } from '../../../database/supabase.client';
@@ -17,6 +18,14 @@ import {
 import { MSG } from '../../../common/constants/messages';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
+import {
+  CONTENT_ORIGIN,
+  Fence,
+  applyFence,
+  fenceAllows,
+  requestOrigin,
+} from '../../geo/geo-content';
+import { SpacesService } from '../../spaces/spaces.service';
 
 @Injectable()
 export class ReferralService {
@@ -27,8 +36,16 @@ export class ReferralService {
     private encryption: EncryptionUtil,
     private identityReveal: IdentityRevealUtil,
     @InjectQueue('moderation') private moderationQueue: Queue,
+    // Optional so referrals never depend on geofencing to start.
+    @Optional() private spaces?: SpacesService,
   ) {
     this.admin = supabaseAdmin(config);
+  }
+
+  // The admin's content geofence for this member's view of public referral posts.
+  private async referralFence(userId: string): Promise<Fence> {
+    if (!this.spaces) return null;
+    return this.spaces.fenceFor(await this.spaces.forUser(userId), 'referrals');
   }
 
   /**
@@ -65,6 +82,13 @@ export class ReferralService {
       if (query.scope && query.scope !== 'all') {
         postsQuery = postsQuery.eq('scope', query.scope);
       }
+      // Public referrals are geofenced by where they were posted from; company ones are not.
+      postsQuery = applyFence(
+        postsQuery,
+        await this.referralFence(userId),
+        CONTENT_ORIGIN,
+        'scope.eq.company',
+      );
 
       // Apply pagination - choose ONE method
       if (query.cursor) {
@@ -332,6 +356,14 @@ export class ReferralService {
       if (error || !result) {
         throw new NotFoundException(MSG.REFERRAL.NOT_FOUND);
       }
+      // A public referral from outside the member's geofence bubble doesn't exist for them.
+      if (
+        result.scope !== 'company' &&
+        result.user_id !== userId &&
+        !fenceAllows(result, await this.referralFence(userId))
+      ) {
+        throw new NotFoundException(MSG.REFERRAL.NOT_FOUND);
+      }
 
       // Add type checking for the result
       if (typeof result !== 'object' || result === null) {
@@ -478,7 +510,7 @@ export class ReferralService {
 
       const { data, error } = await this.admin
         .from('referral_posts')
-        .insert([encryptedData])
+        .insert([{ ...encryptedData, ...requestOrigin() }])
         .select()
         .single();
 
@@ -708,11 +740,16 @@ export class ReferralService {
     logger.info('Searching referrals', { userId, params, correlationId });
 
     try {
-      const query = this.admin
-        .from('referral_posts')
-        .select('*')
-        .eq('status', 'open')
-        .or('is_hidden.is.null,is_hidden.eq.false');
+      const query = applyFence(
+        this.admin
+          .from('referral_posts')
+          .select('*')
+          .eq('status', 'open')
+          .or('is_hidden.is.null,is_hidden.eq.false'),
+        await this.referralFence(userId),
+        CONTENT_ORIGIN,
+        'scope.eq.company',
+      );
 
       // Get all posts first
       const { data: allPosts, error } = await query;

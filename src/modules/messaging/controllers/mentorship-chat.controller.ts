@@ -20,11 +20,9 @@ import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../../../common/decorators/current-user.decorator';
 import { MentorshipChatGuard } from '../guards/mentorship-chat.guard';
 import { ChatParticipantGuard } from '../guards/chat-participant.guard';
-import { MentorshipChatService } from '../services/mentorship-chat.service';
-import { GeoSection } from '../../geo/geo-section.decorator';
+import { MentorshipChatService } from '../services/mentorship-chat.service';
 
 @ApiTags('Mentorship Chat')
-@GeoSection('mentorship')
 @Controller('mentorship-chat')
 @ApiBearerAuth('access-token')
 @UseGuards(JwtAuthGuard)

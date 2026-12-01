@@ -41,9 +41,6 @@ const LOGIN_CODE_SEND_WINDOW_MS = 5 * 60 * 1000;
 const LOGIN_CODE_TRIES_PER_HOUR = 15;
 const LOGIN_CODE_TRIES_PER_DAY = 40;
 import { splitEthnicities } from '../../../common/constants/onboarding-options';
-import { STAFF_ROLES } from '../../spaces/spaces.constants';
-import { geofenceSettings } from '../../geo/geofence-settings';
-import { sectionsFor, viewerGeo } from '../../geo/geo-match';
 
 @Injectable()
 export class AuthService {
@@ -1498,8 +1495,7 @@ export class AuthService {
         is_student,
         school_encrypted,
         expected_grad_year,
-        show_school,
-        last_ip_country
+        show_school
       `,
         )
         .eq('id', userId)
@@ -1513,16 +1509,6 @@ export class AuthService {
       }
 
       const userData = this.cleanUserData(profile);
-
-      // Which sections the admin's geofence leaves open, so apps can hide the rest.
-      userData.sections = sectionsFor(
-        viewerGeo({
-          country: profile.country_code,
-          lastIpCountry: profile.last_ip_country,
-          isStaff: STAFF_ROLES.includes(profile.role),
-        }),
-        await geofenceSettings(),
-      );
 
       // Include permissions for admin users
       if (profile.role === 'admin') {

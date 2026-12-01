@@ -28,11 +28,9 @@ import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../../../common/decorators/current-user.decorator';
 import { MentorshipRelationshipsService } from '../services/mentorship-relationships.service';
 import { RelationshipStatusDto } from '../dto/relationship-status.dto';
-import { RelationshipUpdateDto } from '../dto/relationship-update.dto';
-import { GeoSection } from '../../geo/geo-section.decorator';
+import { RelationshipUpdateDto } from '../dto/relationship-update.dto';
 
 @ApiTags('Mentorship - Relationships')
-@GeoSection('mentorship')
 @Controller('mentorship/relationships')
 @ApiBearerAuth('access-token')
 @UseGuards(JwtAuthGuard)

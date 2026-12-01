@@ -26,10 +26,8 @@ import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../../../common/decorators/current-user.decorator';
 import { NookActiveGuard } from '../guards/nook-active.guard';
 
-import { SpacesService } from '../../spaces/spaces.service';
-import { GeoSection } from '../../geo/geo-section.decorator';
+import { SpacesService } from '../../spaces/spaces.service';
 @ApiTags('Nook Messages')
-@GeoSection('nooks')
 @Controller('nooks/:nookId/messages')
 @ApiBearerAuth('access-token')
 @UseGuards(JwtAuthGuard)

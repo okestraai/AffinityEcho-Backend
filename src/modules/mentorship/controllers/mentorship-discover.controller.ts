@@ -10,11 +10,9 @@ import {
 import { JwtAuthGuard } from '../../auth/guards/jwt-auth.guard';
 import { CurrentUser } from '../../../common/decorators/current-user.decorator';
 import { MentorshipDiscoverService } from '../services/mentorship-discover.service';
-import { MentorshipQueryDto } from '../dto/mentorship-query.dto';
-import { GeoSection } from '../../geo/geo-section.decorator';
+import { MentorshipQueryDto } from '../dto/mentorship-query.dto';
 
 @ApiTags('Mentorship - Discover')
-@GeoSection('mentorship')
 @Controller('mentorship/discover')
 @ApiBearerAuth('access-token')
 @UseGuards(JwtAuthGuard)

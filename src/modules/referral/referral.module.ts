@@ -11,6 +11,7 @@ import { EmailService } from '../../common/utils/email/email.service';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { EncryptionModule } from '../encryption/encryption.module';
 import { ContentSafetyModule } from '../content-safety/content-safety.module';
+import { SpacesModule } from '../spaces/spaces.module';
 
 @Module({
   imports: [
@@ -18,6 +19,7 @@ import { ContentSafetyModule } from '../content-safety/content-safety.module';
     NotificationsModule,
     EncryptionModule,
     ContentSafetyModule,
+    SpacesModule,
   ],
   controllers: [ReferralController],
   providers: [

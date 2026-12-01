@@ -14,11 +14,9 @@ import {
   STAFF_ROLES,
   STUDENTS_SPACE,
 } from './spaces.constants';
-import {
-  GeoSectionName,
-  geofenceSettings,
-} from '../geo/geofence-settings';
-import { insideFence, sectionOpen, viewerGeo } from '../geo/geo-match';
+import { GeoSectionName, geofenceSettings } from '../geo/geofence-settings';
+import { viewerGeo } from '../geo/geo-match';
+import { Fence, contentFence, fenceAllows } from '../geo/geo-content';
 
 export interface UserSpaces {
   // The current company space, or null when the member has no company.
@@ -29,24 +27,14 @@ export interface UserSpaces {
   isStaff: boolean;
   // ISO alpha-2 country from the profile, uppercase, or null when not set.
   country: string | null;
-  // The country of the member's last request by IP, for when there is no request (sockets).
+  // The country of the member's last request by IP, for when there is no request.
   lastIpCountry?: string | null;
 }
 
-// A Global forum's geofence: region-level (allowed_regions) or country-level (allowed_countries),
-// decided by the profile country, the IP location or either. Empty lists mean everyone.
+// A Global forum an admin made visible only in some countries (a forum setting, separate from
+// geofencing): decided by the member's profile country. An empty list means every country.
 export interface CountryLimited {
   allowed_countries?: string[] | null;
-  allowed_regions?: string[] | null;
-  geo_source?: string | null;
-}
-
-// The error a member gets in a section geofenced away from them.
-export function geoRestricted(): ForbiddenException {
-  return new ForbiddenException({
-    message: 'Not available in your region',
-    code: 'GEO_RESTRICTED',
-  });
 }
 
 // Anything that lives in a space: a forum, topic, nook or feed post.
@@ -56,6 +44,9 @@ export interface SpaceItem {
   is_shared?: boolean | null;
   scope?: string | null;
 }
+
+// Columns a fenced detail check needs from a content row.
+const ORIGIN_COLUMNS = 'origin_profile_country, origin_ip_country';
 
 @Injectable()
 export class SpacesService {
@@ -116,74 +107,49 @@ export class SpacesService {
     };
   }
 
-  // A geofenced Global forum is seen only by members inside its regions or countries (and staff).
-  // Members with no known location see only forums open to everyone.
-  // With IP location switched off (the default), the profile country decides.
-  canSeeCountry(
-    user: UserSpaces,
-    forum: CountryLimited,
-    ipEnabled = false,
-  ): boolean {
-    return insideFence(
-      viewerGeo(user),
-      {
-        regions: forum.allowed_regions,
-        countries: forum.allowed_countries,
-        source: forum.geo_source,
-      },
-      ipEnabled,
-    );
+  // A country-limited Global forum is seen only by members in those countries (and staff).
+  // Members with no country see only forums open to every country.
+  canSeeCountry(user: UserSpaces, forum: CountryLimited): boolean {
+    const allowed = forum.allowed_countries ?? [];
+    if (!allowed.length || user.isStaff) return true;
+    return !!user.country && allowed.includes(user.country);
   }
 
-  // Whether a whole section is open to this member under the admin's geofence rules.
-  async sectionOpen(
-    user: UserSpaces | null,
-    section: GeoSectionName,
-  ): Promise<boolean> {
-    if (user?.isStaff) return true;
-    return sectionOpen(viewerGeo(user), await geofenceSettings(), section);
-  }
-
-  // 403 GEO_RESTRICTED when a section is geofenced away from this member.
-  async assertSection(user: UserSpaces | null, section: GeoSectionName) {
-    if (!(await this.sectionOpen(user, section))) throw geoRestricted();
-  }
-
-  // The same by user id; skips the profile lookup when no enabled rule covers the section.
-  async assertSectionFor(userId: string, section: GeoSectionName) {
-    const settings = await geofenceSettings();
-    if (!settings.rules.some((r) => r.enabled && r.sections.includes(section)))
-      return;
-    await this.assertSection(await this.forUser(userId), section);
-  }
-
-  // Geofenced forums this member can't see; their topics are left out of every list.
-  // With the Global forums section geofenced away, that is every Global forum.
+  // Country-limited forums this member can't see; their topics are left out of every list.
   async hiddenForumIds(user: UserSpaces): Promise<string[]> {
     if (user.isStaff) return [];
-    const settings = await geofenceSettings();
     const { data } = await this.admin
       .from('forums')
-      .select('id, allowed_countries, allowed_regions, geo_source')
+      .select('id, allowed_countries')
       .eq('is_global', true)
       .is('deleted_at', null);
-    const globalClosed = !sectionOpen(viewerGeo(user), settings, 'global_forums');
     return (data ?? [])
-      .filter(
-        (f: CountryLimited) =>
-          globalClosed || !this.canSeeCountry(user, f, settings.ip_enabled),
-      )
+      .filter((f: CountryLimited) => !this.canSeeCountry(user, f))
       .map((f: { id: string }) => f.id);
   }
 
-  // A forum outside the member's geofence doesn't exist for them, always (not tied to enforcement).
-  async assertCountry(user: UserSpaces, forum: CountryLimited & { is_global?: boolean | null }) {
-    if (user.isStaff) return;
-    const settings = await geofenceSettings();
-    if (forum.is_global && !sectionOpen(viewerGeo(user), settings, 'global_forums'))
-      throw geoRestricted();
-    if (!this.canSeeCountry(user, forum, settings.ip_enabled))
+  // A forum outside the member's countries doesn't exist for them, always (not tied to enforcement).
+  assertCountry(user: UserSpaces, forum: CountryLimited) {
+    if (!this.canSeeCountry(user, forum))
       throw new NotFoundException('Forum not found');
+  }
+
+  // The admin's content geofence for this viewer in this section (null: nothing limits them).
+  // A signed-out viewer (null) is placed by the request's IP location.
+  async fenceFor(user: UserSpaces | null, section: GeoSectionName): Promise<Fence> {
+    if (user?.isStaff) return null;
+    return contentFence(viewerGeo(user), await geofenceSettings(), section);
+  }
+
+  // 404s content from outside the viewer's geofence bubble, like content that doesn't exist.
+  async assertFenced(
+    user: UserSpaces | null,
+    section: GeoSectionName,
+    row: Record<string, any>,
+    what = 'Content',
+  ) {
+    if (!fenceAllows(row, await this.fenceFor(user, section)))
+      throw new NotFoundException(`${what} not found`);
   }
 
   // Global, Shared and global-scope items are open to every member.
@@ -241,67 +207,67 @@ export class SpacesService {
     const { data: forum } = await this.admin
       .from('forums')
       .select(
-        'id, name, is_global, is_shared, is_other_topics, company_name, is_hidden, is_locked, deleted_at, topic_count, allowed_countries, allowed_regions, geo_source',
+        'id, name, is_global, is_shared, is_other_topics, company_name, is_hidden, is_locked, deleted_at, topic_count, allowed_countries',
       )
       .eq('id', forumId)
       .maybeSingle();
     const user = await this.forUser(userId);
     if (!forum || (!user.isStaff && (forum.is_hidden || forum.deleted_at)))
       throw new NotFoundException('Forum not found');
-    await this.assertCountry(user, forum);
+    this.assertCountry(user, forum);
     this.assertCanSee(user, userId, forum, action);
     return { forum, user };
   }
 
-  // Checks a member may see a topic, from the topic's own space and its forum's countries.
+  // Checks a member may see a topic: its space, its forum's countries and the content geofence.
   async assertTopic(userId: string, topicId: string, action: string) {
     const { data: topic } = await this.admin
       .from('forum_topics')
-      .select('id, company_name, scope, forum_id')
+      .select(`id, user_id, company_name, scope, forum_id, ${ORIGIN_COLUMNS}`)
       .eq('id', topicId)
       .maybeSingle();
     if (!topic) return;
     const user = await this.forUser(userId);
     await this.assertTopicCountry(user, topic.forum_id);
+    await this.assertTopicFenced(user, userId, topic);
     this.assertCanSee(user, userId, topic, action);
   }
 
-  // Refuses a topic whose forum is geofenced away from the viewer (no viewer: no profile country,
-  // the request's IP location only): 403 GEO_RESTRICTED for a closed Global forums section,
-  // 404 for a forum outside its own regions or countries.
+  // Topics in Global forums are fenced by where they were posted from; space topics are private
+  // to their space already, and authors always see their own.
+  async assertTopicFenced(
+    user: UserSpaces | null,
+    userId: string | undefined,
+    topic: Record<string, any>,
+  ) {
+    if (topic.scope !== 'global' || (userId && topic.user_id === userId)) return;
+    await this.assertFenced(user, 'global_forums', topic, 'Topic');
+  }
+
+  // 404s a topic in a forum limited to countries the viewer isn't in (no viewer: no country).
   async assertTopicCountry(user: UserSpaces | null, forumId?: string | null) {
     if (!forumId || user?.isStaff) return;
     const { data: forum } = await this.admin
       .from('forums')
-      .select('is_global, allowed_countries, allowed_regions, geo_source')
+      .select('allowed_countries')
       .eq('id', forumId)
       .maybeSingle();
-    if (!forum) return;
-    const settings = await geofenceSettings();
-    const viewer = viewerGeo(user);
-    if (forum.is_global && !sectionOpen(viewer, settings, 'global_forums'))
-      throw geoRestricted();
-    const inside = insideFence(
-      viewer,
-      {
-        regions: forum.allowed_regions,
-        countries: forum.allowed_countries,
-        source: forum.geo_source,
-      },
-      settings.ip_enabled,
-    );
-    if (!inside) throw new NotFoundException('Topic not found');
+    const allowed: string[] = forum?.allowed_countries ?? [];
+    if (allowed.length && !(user?.country && allowed.includes(user.country)))
+      throw new NotFoundException('Topic not found');
   }
 
-  // Checks a member may see a nook, from its own space.
+  // Checks a member may see a nook: its space and, for public nooks, the content geofence.
   async assertNook(userId: string, nookId: string, action: string) {
     const { data: nook } = await this.admin
       .from('nooks')
-      .select('id, scope, company_name')
+      .select(`id, creator_id, scope, company_name, ${ORIGIN_COLUMNS}`)
       .eq('id', nookId)
       .maybeSingle();
     if (!nook) return;
     const user = await this.forUser(userId);
+    if (nook.scope !== 'company' && nook.creator_id !== userId)
+      await this.assertFenced(user, 'nooks', nook, 'Nook');
     this.assertCanSee(user, userId, nook, action);
   }
 
@@ -325,11 +291,6 @@ export class SpacesService {
   ) {
     if (contentType === 'topic')
       return this.assertTopic(userId, contentId, action);
-    // Nooks and public posts are whole sections an admin can geofence.
-    if (contentType === 'nook' || contentType === 'nook_message')
-      await this.assertSectionFor(userId, 'nooks');
-    if (contentType === 'post')
-      await this.assertSectionFor(userId, 'feed_posts');
     if (contentType === 'nook')
       return this.assertNook(userId, contentId, action);
     if (contentType === 'nook_message') {
@@ -345,11 +306,13 @@ export class SpacesService {
     if (contentType === 'post') {
       const { data: post } = await this.admin
         .from('feed_posts')
-        .select('user_id, visibility, company_name')
+        .select(`user_id, visibility, company_name, ${ORIGIN_COLUMNS}`)
         .eq('id', contentId)
         .maybeSingle();
       if (!post || post.user_id === userId) return;
       const user = await this.forUser(userId);
+      if (post.visibility !== 'company')
+        await this.assertFenced(user, 'feed_posts', post, 'Post');
       this.assertCanSee(
         user,
         userId,

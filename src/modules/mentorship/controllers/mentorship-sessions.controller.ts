@@ -28,11 +28,9 @@ import { CurrentUser } from '../../../common/decorators/current-user.decorator';
 import { MentorshipSessionsService } from '../services/mentorship-sessions.service';
 import { CreateSessionDto } from '../dto/create-session.dto';
 import { UpdateSessionDto } from '../dto/update-session.dto';
-import { SessionStatusDto } from '../dto/session-status.dto';
-import { GeoSection } from '../../geo/geo-section.decorator';
+import { SessionStatusDto } from '../dto/session-status.dto';
 
 @ApiTags('Mentorship - Sessions')
-@GeoSection('mentorship')
 @Controller('mentorship/sessions')
 @ApiBearerAuth('access-token')
 @UseGuards(JwtAuthGuard)

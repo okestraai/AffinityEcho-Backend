@@ -21,6 +21,11 @@ import { Queue } from 'bullmq';
 
 import { SpacesService } from '../../spaces/spaces.service';
 import { filterValue } from '../../../database/query-builder';
+import {
+  CONTENT_ORIGIN,
+  applyFence,
+  requestOrigin,
+} from '../../geo/geo-content';
 @Injectable()
 export class FeedPostsService {
   private admin;
@@ -63,7 +68,7 @@ export class FeedPostsService {
 
       const { data: post, error } = await this.admin
         .from('feed_posts')
-        .insert(insertData)
+        .insert({ ...insertData, ...requestOrigin() })
         .select(
           `
           *,
@@ -225,6 +230,9 @@ export class FeedPostsService {
           },
           'post.view',
         );
+        // A public post from outside the member's geofence bubble doesn't exist for them.
+        if (post.visibility !== 'company')
+          await this.spaces.assertFenced(viewer, 'feed_posts', post, 'Post');
       }
 
       // Track view (fire-and-forget)
@@ -347,6 +355,17 @@ export class FeedPostsService {
         .order('created_at', { ascending: false })
         .range(offset, offset + limit - 1);
       if (onlyVisible) postsQuery = postsQuery.or(onlyVisible);
+      // Someone else's public posts follow the viewer's geofence bubble.
+      if (requestingUserId && requestingUserId !== userId)
+        postsQuery = applyFence(
+          postsQuery,
+          await this.spaces.fenceFor(
+            await this.spaces.forUser(requestingUserId),
+            'feed_posts',
+          ),
+          CONTENT_ORIGIN,
+          'visibility.eq.company',
+        );
       const { data: posts, error, count } = await postsQuery;
 
       if (error) {

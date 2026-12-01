@@ -14,11 +14,6 @@ import { WsJwtGuard } from '../../../common/guards/ws-jwt.guard';
 import { MessagingService } from './messaging.service';
 import { CORS_CONFIG } from '../../../common/config/cors.config';
 import { MSG } from '../../../common/constants/messages';
-import { getPool } from '../../../database/pg-client';
-import { geoFromRequest } from '../../../common/geo/request-geo';
-import { STAFF_ROLES } from '../../spaces/spaces.constants';
-import { geofenceSettings } from '../../geo/geofence-settings';
-import { locationOf, sectionOpen } from '../../geo/geo-match';
 
 interface ConnectedUser {
   socketId: string;
@@ -50,38 +45,6 @@ export class ChatGateway
   private users = new Map<string, ConnectedUser>();
 
   constructor(private readonly messagingService: MessagingService) {}
-
-  // Whether the Mentorship section is open to this member, using the socket's IP location
-  // (Cloudflare headers on the handshake) and the profile country.
-  private async mentorshipOpen(client: Socket, userId: string): Promise<boolean> {
-    try {
-      const settings = await geofenceSettings();
-      if (!settings.rules.some((r) => r.enabled && r.sections.includes('mentorship')))
-        return true;
-      const { rows } = await getPool().query(
-        'SELECT role, country_code, last_ip_country FROM user_profiles WHERE id = $1',
-        [userId],
-      );
-      const p = rows[0];
-      const ip = geoFromRequest({
-        headers: client.handshake?.headers,
-        socket: { remoteAddress: client.handshake?.address },
-      });
-      return sectionOpen(
-        {
-          profile: locationOf(p?.country_code),
-          ip: ip.country ? ip : locationOf(p?.last_ip_country),
-          isStaff: STAFF_ROLES.includes(p?.role),
-        },
-        settings,
-        'mentorship',
-      );
-    } catch (error: any) {
-      // Never block chat because a lookup failed.
-      this.logger.warn(`Mentorship geofence check failed: ${error?.message}`);
-      return true;
-    }
-  }
 
   afterInit(server: Server) {
     this.logger.log('🔌 WebSocket Gateway initialized');
@@ -264,18 +227,6 @@ export class ChatGateway
         payload,
         socketId: client.id,
       });
-
-      // Mentorship chat is part of the Mentorship section admins can geofence.
-      if (
-        payload?.chat_type === 'mentorship' &&
-        !(await this.mentorshipOpen(client, user.userId))
-      ) {
-        client.emit('message_error', {
-          message: 'Not available in your region',
-          code: 'GEO_RESTRICTED',
-        });
-        return;
-      }
 
       const result = await this.messagingService.sendMessage(
         user.userId,

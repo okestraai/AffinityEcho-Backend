@@ -1,5 +1,5 @@
-// Geofencing: continents, trusted request location, admin rules and who sees which section.
-import { BadRequestException, ForbiddenException } from '@nestjs/common';
+// Geofencing: continents, trusted request location, admin rules and whose content members see.
+import { BadRequestException } from '@nestjs/common';
 import { isISO31661Alpha2 } from 'class-validator';
 import { MAPPED_COUNTRIES, REGION_CODES, regionOfCountry } from '../../common/geo/regions';
 import { geoFromRequest } from '../../common/geo/request-geo';
@@ -8,8 +8,15 @@ import {
   GeofenceSettings,
   checkGeofenceSettings,
 } from '../../modules/geo/geofence-settings';
-import { ViewerGeo, insideFence, locationOf, sectionOpen, sectionsFor } from '../../modules/geo/geo-match';
-import { parseForumGeofence } from '../../modules/admin/services/admin-forums.service';
+import { ViewerGeo, locationOf } from '../../modules/geo/geo-match';
+import {
+  MEMBER_ORIGIN,
+  bubblesFor,
+  contentFence,
+  fenceAllows,
+  fenceExpr,
+  fenceFilters,
+} from '../../modules/geo/geo-content';
 
 jest.mock('geoip-lite', () => ({ lookup: jest.fn(() => ({ country: 'DE' })) }));
 
@@ -102,89 +109,130 @@ describe('checkGeofenceSettings', () => {
   });
 });
 
-describe('insideFence', () => {
-  it('matches a region-level fence by continent and a country-level fence by country', () => {
-    expect(insideFence(viewer(null, 'NG'), { regions: ['AF'], source: 'ip' }, true)).toBe(true);
-    expect(insideFence(viewer(null, 'GB'), { regions: ['AF'], source: 'ip' }, true)).toBe(false);
-    expect(insideFence(viewer('GB', null), { countries: ['GB'], source: 'profile' }, true)).toBe(true);
+
+const post = (profile: string | null, ip: string | null = null) => ({
+  origin_profile_country: profile,
+  origin_ip_country: ip,
+});
+
+describe('contentFence: who sees whose content', () => {
+  // Region-level Africa on Nooks, IP location off: the profile country decides.
+  const nooksAfrica = settings([rule()], false);
+
+  it('limits nothing when no enabled rule covers the section, and never limits staff', () => {
+    expect(contentFence(viewer('NG', null), nooksAfrica, 'events')).toBeNull();
+    expect(contentFence(viewer('NG', null), settings([rule({ enabled: false })]), 'nooks')).toBeNull();
+    expect(contentFence(viewer('NG', null, true), nooksAfrica, 'nooks')).toBeNull();
   });
 
-  it('uses the chosen source: profile, IP or either', () => {
-    const traveller = viewer('NG', 'GB');
-    expect(insideFence(traveller, { countries: ['NG'], source: 'profile' }, true)).toBe(true);
-    expect(insideFence(traveller, { countries: ['NG'], source: 'ip' }, true)).toBe(false);
-    expect(insideFence(traveller, { countries: ['GB'], source: 'either' }, true)).toBe(true);
+  it('keeps a member inside a bubble to content from that bubble', () => {
+    const fence = contentFence(viewer('NG', null), nooksAfrica, 'nooks');
+    expect(fenceAllows(post('GH'), fence)).toBe(true); // Ghana is in Africa
+    expect(fenceAllows(post('GB'), fence)).toBe(false);
+    expect(fenceAllows(post('US'), fence)).toBe(false);
   });
 
-  it('falls back to the profile country while IP location is switched off', () => {
-    expect(insideFence(viewer('NG', 'GB'), { countries: ['GB'], source: 'ip' }, false)).toBe(false);
-    expect(insideFence(viewer('NG', 'GB'), { countries: ['NG'], source: 'ip' }, false)).toBe(true);
+  it("shows members outside every listed place everything except those places' content", () => {
+    const fence = contentFence(viewer('US', null), nooksAfrica, 'nooks');
+    expect(fenceAllows(post('NG'), fence)).toBe(false);
+    expect(fenceAllows(post('GB'), fence)).toBe(true);
+    expect(fenceAllows(post('US'), fence)).toBe(true);
   });
 
-  it('is open with no fence, closed for an unknown location, and always open to staff', () => {
-    expect(insideFence(viewer(null, null), {}, true)).toBe(true);
-    expect(insideFence(viewer(null, null), { countries: ['NG'], source: 'either' }, true)).toBe(false);
-    expect(insideFence(viewer(null, null, true), { countries: ['NG'], source: 'either' }, true)).toBe(true);
+  it('makes each listed place its own bubble', () => {
+    const s = settings([rule({ regions: ['AF', 'EU'] })], false);
+    const nigeria = contentFence(viewer('NG', null), s, 'nooks');
+    expect(fenceAllows(post('KE'), nigeria)).toBe(true);
+    expect(fenceAllows(post('FR'), nigeria)).toBe(false);
+    const france = contentFence(viewer('FR', null), s, 'nooks');
+    expect(fenceAllows(post('DE'), france)).toBe(true);
+    expect(fenceAllows(post('NG'), france)).toBe(false);
+  });
+
+  it('works country by country for a country-level rule', () => {
+    const s = settings([rule({ level: 'country', regions: [], countries: ['NG', 'GB'] })], false);
+    const nigeria = contentFence(viewer('NG', null), s, 'nooks');
+    expect(fenceAllows(post('NG'), nigeria)).toBe(true);
+    expect(fenceAllows(post('GH'), nigeria)).toBe(false);
+    const ghana = contentFence(viewer('GH', null), s, 'nooks');
+    expect(fenceAllows(post('GH'), ghana)).toBe(true);
+    expect(fenceAllows(post('NG'), ghana)).toBe(false);
+  });
+
+  it('shows content of unknown origin to everyone and treats an unknown viewer as outside', () => {
+    expect(fenceAllows(post(null), contentFence(viewer('NG', null), nooksAfrica, 'nooks'))).toBe(true);
+    const unknown = contentFence(viewer(null, null), nooksAfrica, 'nooks');
+    expect(fenceAllows(post('NG'), unknown)).toBe(false);
+    expect(fenceAllows(post('GB'), unknown)).toBe(true);
+  });
+
+  it('uses the IP location when the rule says so and IP location is on', () => {
+    const s = settings([rule({ source: 'ip' })], true);
+    const travellerInLondon = contentFence(viewer('NG', 'GB'), s, 'nooks');
+    expect(fenceAllows(post('GB', 'GB'), travellerInLondon)).toBe(true);
+    expect(fenceAllows(post('NG', 'NG'), travellerInLondon)).toBe(false);
+    // With IP location off, the same rule falls back to the profile country.
+    const off = contentFence(viewer('NG', 'GB'), settings([rule({ source: 'ip' })], false), 'nooks');
+    expect(fenceAllows(post('NG', 'NG'), off)).toBe(true);
+  });
+
+  it('ANDs several rules covering the same section', () => {
+    const s = settings(
+      [rule(), rule({ id: 'r2', level: 'country', regions: [], countries: ['NG'] })],
+      false,
+    );
+    const ghana = contentFence(viewer('GH', null), s, 'nooks'); // inside Africa, outside the NG rule
+    expect(fenceAllows(post('GH'), ghana)).toBe(true);
+    expect(fenceAllows(post('NG'), ghana)).toBe(false);
+  });
+
+  it('fences mentors by their own profile and last IP country', () => {
+    const s = settings([rule({ sections: ['mentorship'] })], false);
+    const fence = contentFence(viewer('NG', null), s, 'mentorship');
+    expect(fenceAllows({ country_code: 'KE' }, fence, MEMBER_ORIGIN)).toBe(true);
+    expect(fenceAllows({ country_code: 'US' }, fence, MEMBER_ORIGIN)).toBe(false);
   });
 });
 
-describe('sections', () => {
-  it('leaves a section open when no enabled rule covers it', () => {
-    const s = settings([rule({ enabled: false })]);
-    expect(sectionOpen(viewer(null, 'GB'), s, 'nooks')).toBe(true);
-    expect(sectionOpen(viewer(null, 'GB'), settings([rule()]), 'events')).toBe(true);
+describe('fence filters for queries', () => {
+  const nigeriaOnly = (v: ViewerGeo, source: GeofenceRule['source'] = 'profile', ipOn = false) =>
+    contentFence(
+      v,
+      settings([rule({ level: 'country', regions: [], countries: ['NG'], source })], ipOn),
+      'nooks',
+    );
+
+  it('builds one OR per rule, allowing the exemption and unknown origins', () => {
+    expect(fenceFilters(nigeriaOnly(viewer('NG', null)), undefined, 'scope.eq.company')).toEqual([
+      'scope.eq.company,origin_profile_country.is.null,origin_profile_country.in.(NG)',
+    ]);
   });
 
-  it('opens a covered section to members inside any of its rules', () => {
-    const s = settings([rule(), rule({ id: 'r2', level: 'country', regions: [], countries: ['GB'] })]);
-    expect(sectionOpen(viewer(null, 'NG'), s, 'nooks')).toBe(true);
-    expect(sectionOpen(viewer(null, 'GB'), s, 'nooks')).toBe(true);
-    expect(sectionOpen(viewer(null, 'US'), s, 'nooks')).toBe(false);
+  it('excludes the listed places for members outside them', () => {
+    const [expr] = fenceFilters(nigeriaOnly(viewer('US', null)));
+    expect(expr.startsWith('origin_profile_country.is.null,origin_profile_country.in.(')).toBe(true);
+    expect(expr).toContain('US');
+    expect(expr.includes(',NG,') || expr.includes('(NG,') || expr.includes(',NG)')).toBe(false);
   });
 
-  it('gives every section in the map', () => {
-    const map = sectionsFor(viewer(null, 'US'), settings([rule()]));
-    expect(map).toEqual({
-      global_forums: true,
-      nooks: false,
-      events: true,
-      feed_posts: true,
-      mentorship: true,
-      referrals: true,
-    });
-  });
-});
-
-describe('parseForumGeofence', () => {
-  const global = { is_global: true, is_other_topics: false };
-
-  it('accepts regions or countries with a source', () => {
-    expect(parseForumGeofence({ allowed_regions: ['eu'], geo_source: 'either' }, global)).toEqual({
-      allowed_regions: ['EU'],
-      geo_source: 'either',
-    });
+  it('checks both columns for an either-source rule', () => {
+    expect(fenceFilters(nigeriaOnly(viewer('NG', 'NG'), 'either', true))).toEqual([
+      'and(origin_profile_country.is.null,origin_ip_country.is.null),origin_profile_country.in.(NG),origin_ip_country.in.(NG)',
+    ]);
   });
 
-  it('refuses regions and countries together, also against what is saved', () => {
-    expect(() => parseForumGeofence({ allowed_regions: ['EU'], allowed_countries: ['NG'] }, global)).toThrow(BadRequestException);
-    expect(() => parseForumGeofence({ allowed_regions: ['EU'] }, { ...global, allowed_countries: ['NG'] })).toThrow(BadRequestException);
-    expect(parseForumGeofence({ allowed_regions: ['EU'], allowed_countries: [] }, { ...global, allowed_countries: ['NG'] })).toEqual({
-      allowed_regions: ['EU'],
-      allowed_countries: [],
-    });
-  });
-
-  it('refuses limits on space forums and unknown sources', () => {
-    expect(() => parseForumGeofence({ allowed_regions: ['EU'] }, { is_global: false })).toThrow(BadRequestException);
-    expect(() => parseForumGeofence({ geo_source: 'gps' }, global)).toThrow(BadRequestException);
+  it('combines several rules into one expression for inline chains, or nothing at all', () => {
+    expect(fenceExpr(null)).toBeUndefined();
+    const two = contentFence(viewer('NG', null), settings([rule(), rule({ id: 'r2' })], false), 'nooks');
+    expect(fenceExpr(two)!.startsWith('and(or(')).toBe(true);
   });
 });
 
-describe('geoRestricted', () => {
-  it('is a 403 with the GEO_RESTRICTED code', () => {
-    const { geoRestricted } = require('../../modules/spaces/spaces.service');
-    const error = geoRestricted();
-    expect(error).toBeInstanceOf(ForbiddenException);
-    expect(error.getResponse()).toMatchObject({ code: 'GEO_RESTRICTED' });
+describe('bubblesFor ("Test as me")', () => {
+  it('names the bubble a member is in, or none when outside', () => {
+    const s = settings([rule()], false);
+    expect(bubblesFor(viewer('NG', null), s, 'nooks')).toEqual({ fenced: true, inside: ['AF'] });
+    expect(bubblesFor(viewer('US', null), s, 'nooks')).toEqual({ fenced: true, inside: [] });
+    expect(bubblesFor(viewer('US', null), s, 'events')).toEqual({ fenced: false, inside: [] });
   });
 });

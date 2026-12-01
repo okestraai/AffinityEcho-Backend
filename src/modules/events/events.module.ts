@@ -3,6 +3,7 @@ import { ConfigModule } from '@nestjs/config';
 import { BullModule } from '@nestjs/bullmq';
 import { EncryptionModule } from '../encryption/encryption.module';
 import { NotificationsModule } from '../notifications/notifications.module';
+import { SpacesModule } from '../spaces/spaces.module';
 import { EmailService } from '../../common/utils/email/email.service';
 import { PermissionGuard } from '../../common/guards/permission.guard';
 import { EVENTS_QUEUE } from './events.constants';
@@ -19,6 +20,7 @@ import { AdminEventsController, EventsController } from './events.controller';
     ConfigModule,
     EncryptionModule,
     NotificationsModule,
+    SpacesModule,
     BullModule.registerQueue({ name: EVENTS_QUEUE }),
   ],
   controllers: [EventsController, AdminEventsController],

@@ -62,6 +62,7 @@ describe('FeedEngagementService', () => {
       forUser: jest.fn().mockResolvedValue({ company: null, spaces: [], isStudent: false, isStaff: false, country: null }),
       hiddenForumIds: jest.fn().mockResolvedValue([]),
       unseenForumIds: jest.fn().mockResolvedValue([]),
+      fenceFor: jest.fn().mockResolvedValue(null),
     };
     service = new FeedEngagementService(
       createMockConfigService() as any,

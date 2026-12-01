@@ -22,6 +22,11 @@ import { Queue } from 'bullmq';
 import { filterValue, searchValue } from '../../../database/query-builder';
 import { SpacesService } from '../../spaces/spaces.service';
 import { OTHER_TOPICS_FORUM } from '../../spaces/spaces.constants';
+import {
+  CONTENT_ORIGIN,
+  applyFence,
+  requestOrigin,
+} from '../../geo/geo-content';
 
 interface UserReaction {
   seen: boolean;
@@ -150,6 +155,7 @@ export class TopicService {
       const { data: topic, error } = await this.admin
         .from('forum_topics')
         .insert({
+          ...requestOrigin(),
           title: createTopicDto.title,
           content: createTopicDto.content,
           forum_id: forumId,
@@ -291,8 +297,14 @@ export class TopicService {
     }
 
     // Topics in hidden, deleted or (for this viewer's country) limited forums are left out.
-    const closedForums = await this.spaces.unseenForumIds(
-      userId ? await this.spaces.forUser(userId) : null,
+    const listViewer = userId ? await this.spaces.forUser(userId) : null;
+    const closedForums = await this.spaces.unseenForumIds(listViewer);
+    // Global topics are geofenced by where they were posted from; space topics are not.
+    query = applyFence(
+      query,
+      await this.spaces.fenceFor(listViewer, 'global_forums'),
+      CONTENT_ORIGIN,
+      'scope.neq.global',
     );
     if (closedForums.length > 0) {
       query = query.not('forum_id', 'in', closedForums);
@@ -439,7 +451,9 @@ export class TopicService {
       // First, get the current topic to check its views_count
       const { data: currentTopic, error: fetchError } = await this.admin
         .from('forum_topics')
-        .select('views_count, company_name, scope, forum_id')
+        .select(
+          'views_count, user_id, company_name, scope, forum_id, origin_profile_country, origin_ip_country',
+        )
         .eq('id', id)
         .single();
 
@@ -451,6 +465,7 @@ export class TopicService {
 
       const viewer = userId ? await this.spaces.forUser(userId) : null;
       await this.spaces.assertTopicCountry(viewer, currentTopic.forum_id);
+      await this.spaces.assertTopicFenced(viewer, userId, currentTopic);
       if (viewer && userId) {
         this.spaces.assertCanSee(viewer, userId, currentTopic, 'topic.view');
       }
@@ -1023,6 +1038,13 @@ export class TopicService {
         .or('is_deleted.is.null,is_deleted.eq.false');
 
       query = query.neq('user_id', userId);
+      // Global topics are geofenced by where they were posted from; space topics are not.
+      query = applyFence(
+        query,
+        await this.spaces.fenceFor(viewer, 'global_forums'),
+        CONTENT_ORIGIN,
+        'scope.neq.global',
+      );
 
       // Apply filters
       if (search) {
@@ -1268,11 +1290,17 @@ export class TopicService {
       .or('is_hidden.is.null,is_hidden.eq.false')
       .or('is_deleted.is.null,is_deleted.eq.false');
     // A bookmark from before a forum was limited to other countries no longer shows it.
-    const countryHidden = await this.spaces.hiddenForumIds(
-      await this.spaces.forUser(userId),
-    );
+    const bookmarkViewer = await this.spaces.forUser(userId);
+    const countryHidden = await this.spaces.hiddenForumIds(bookmarkViewer);
     if (countryHidden.length)
       bookmarkQuery = bookmarkQuery.not('forum_id', 'in', countryHidden);
+    // A bookmarked Global topic from outside the member's geofence bubble isn't shown.
+    bookmarkQuery = applyFence(
+      bookmarkQuery,
+      await this.spaces.fenceFor(bookmarkViewer, 'global_forums'),
+      CONTENT_ORIGIN,
+      'scope.neq.global',
+    );
     const { data: topics, error, count } = await bookmarkQuery.range(from, to);
 
     if (error) {

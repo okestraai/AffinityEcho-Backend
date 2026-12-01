@@ -33,11 +33,9 @@ import {
   CreateDirectRequestDto,
   RespondToDirectRequestDto,
   DirectRequestFilterDto,
-} from '../dto/create-direct-request.dto';
-import { GeoSection } from '../../geo/geo-section.decorator';
+} from '../dto/create-direct-request.dto';
 
 @ApiTags('Mentorship - Direct Requests')
-@GeoSection('mentorship')
 @Controller('mentorship/requests')
 @ApiBearerAuth('access-token')
 @UseGuards(JwtAuthGuard)

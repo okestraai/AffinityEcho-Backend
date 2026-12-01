@@ -42,6 +42,8 @@ interface FeedItem {
 
 import { SpacesService } from '../../spaces/spaces.service';
 import { filterValue } from '../../../database/query-builder';
+import { CONTENT_ORIGIN, applyFence } from '../../geo/geo-content';
+
 @Injectable()
 export class FeedsService {
   private admin;
@@ -113,11 +115,6 @@ export class FeedsService {
         // Every feed view is limited to the member's own spaces, not only the company view.
         const viewer = await this.spaces.forUser(userId);
         const userCompanyList: string[] = viewer.spaces;
-        // Sections admins geofenced away from this member are left out of the feed.
-        const [publicPostsOpen, nooksOpen] = await Promise.all([
-          this.spaces.sectionOpen(viewer, 'feed_posts'),
-          this.spaces.sectionOpen(viewer, 'nooks'),
-        ]);
         if (company)
           this.spaces.assertInSpace(viewer, userId, company, 'feed.company');
 
@@ -137,7 +134,6 @@ export class FeedsService {
               followingIds,
               trendingCutoff,
               userCompanyList,
-              publicPostsOpen,
             ),
           );
         }
@@ -161,9 +157,8 @@ export class FeedsService {
           );
         }
         if (
-          nooksOpen &&
-          (contentType === ContentTypeFilter.ALL ||
-            contentType === ContentTypeFilter.NOOK)
+          contentType === ContentTypeFilter.ALL ||
+          contentType === ContentTypeFilter.NOOK
         ) {
           contentFetchers.push(
             this.getNookMessages(
@@ -298,8 +293,6 @@ export class FeedsService {
     followingIds?: string[] | null,
     trendingCutoff?: string | null,
     userCompanyList?: string[] | null,
-    // False when admins geofenced public feed posts away from this member: company posts only.
-    publicPostsOpen = true,
   ): Promise<FeedItem[]> {
     let query = this.admin
       .from('feed_posts')
@@ -347,7 +340,13 @@ export class FeedsService {
         spaceFilter('visibility.neq.company', userCompanyList ?? []),
       );
     }
-    if (!publicPostsOpen) query = query.eq('visibility', 'company');
+    // Public posts are geofenced by where they were posted from; company posts are not.
+    query = applyFence(
+      query,
+      await this.spaces.fenceFor(await this.spaces.forUser(userId), 'feed_posts'),
+      CONTENT_ORIGIN,
+      'visibility.eq.company',
+    );
     if (filter === FeedFilter.FOLLOWING) {
       if (followingIds && followingIds.length > 0) {
         query = query.in('user_id', followingIds);
@@ -458,12 +457,18 @@ export class FeedsService {
       .neq('user_id', userId);
 
     // Topics in hidden, deleted or (for this member's country) limited forums are left out.
-    const unseenForums = await this.spaces.unseenForumIds(
-      await this.spaces.forUser(userId),
-    );
+    const topicViewer = await this.spaces.forUser(userId);
+    const unseenForums = await this.spaces.unseenForumIds(topicViewer);
     if (unseenForums.length) {
       query = query.not('forum_id', 'in', unseenForums);
     }
+    // Global topics are geofenced by where they were posted from; space topics are not.
+    query = applyFence(
+      query,
+      await this.spaces.fenceFor(topicViewer, 'global_forums'),
+      CONTENT_ORIGIN,
+      'scope.neq.global',
+    );
 
     if (filter === FeedFilter.COMPANY || company) {
       // Space topics are stored with scope 'local'; the company name is what matters.
@@ -598,6 +603,14 @@ export class FeedsService {
       .or('is_hidden.is.null,is_hidden.eq.false')
       .eq('user_profile.has_completed_onboarding', true)
       .neq('creator_id', userId);
+
+    // Public nooks are geofenced by where they were started from; company nooks are not.
+    query = applyFence(
+      query,
+      await this.spaces.fenceFor(await this.spaces.forUser(userId), 'nooks'),
+      CONTENT_ORIGIN,
+      'scope.eq.company',
+    );
 
     if (filter === FeedFilter.COMPANY || company) {
       query = query.eq('scope', 'company');

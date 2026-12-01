@@ -19,6 +19,7 @@ import { MSG } from '../../../common/constants/messages';
 import { ContentSafetyService } from '../../content-safety/content-safety.service';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
+import { CONTENT_ORIGIN, applyFence } from '../../geo/geo-content';
 
 type ContentType = 'post' | 'topic' | 'nook_message';
 
@@ -814,6 +815,12 @@ export class FeedEngagementService {
         : `scope.eq.global,company_name.is.null${mine}`;
       // Topics in forums limited to other countries are left out too.
       const countryHidden = await this.spaces.hiddenForumIds(viewer);
+      // And content from outside the member's geofence bubble, section by section.
+      const [postFence, topicFence, nookFence] = await Promise.all([
+        this.spaces.fenceFor(viewer, 'feed_posts'),
+        this.spaces.fenceFor(viewer, 'global_forums'),
+        this.spaces.fenceFor(viewer, 'nooks'),
+      ]);
 
       // Group bookmark content_ids by type
       const postIds = bookmarks
@@ -837,14 +844,19 @@ export class FeedEngagementService {
         topicUserReactions,
       ] = await Promise.all([
         postIds.length > 0
-          ? this.admin
-              .from('feed_posts')
-              .select(
-                `*, user_profile:user_id(id, username, avatar, bio, first_name_encrypted, last_name_encrypted, is_company_verified)`,
-              )
-              .in('id', postIds)
-              .or('is_hidden.is.null,is_hidden.eq.false')
-              .or(openPosts)
+          ? applyFence(
+              this.admin
+                .from('feed_posts')
+                .select(
+                  `*, user_profile:user_id(id, username, avatar, bio, first_name_encrypted, last_name_encrypted, is_company_verified)`,
+                )
+                .in('id', postIds)
+                .or('is_hidden.is.null,is_hidden.eq.false')
+                .or(openPosts),
+              postFence,
+              CONTENT_ORIGIN,
+              'visibility.eq.company',
+            )
           : Promise.resolve({ data: [] }),
         topicIds.length > 0
           ? (() => {
@@ -858,19 +870,24 @@ export class FeedEngagementService {
                 .or(openPlaces);
               if (countryHidden.length)
                 q = q.not('forum_id', 'in', countryHidden);
-              return q;
+              return applyFence(q, topicFence, CONTENT_ORIGIN, 'scope.neq.global');
             })()
           : Promise.resolve({ data: [] }),
         nookIds.length > 0
-          ? this.admin
-              .from('nooks')
-              .select(
-                `*, user_profile:creator_id(id, username, avatar, bio, first_name_encrypted, last_name_encrypted, is_company_verified)`,
-              )
-              .in('id', nookIds)
-              .or('is_hidden.is.null,is_hidden.eq.false')
-              .or(openPlaces)
-              .gt('expires_at', new Date().toISOString())
+          ? applyFence(
+              this.admin
+                .from('nooks')
+                .select(
+                  `*, user_profile:creator_id(id, username, avatar, bio, first_name_encrypted, last_name_encrypted, is_company_verified)`,
+                )
+                .in('id', nookIds)
+                .or('is_hidden.is.null,is_hidden.eq.false')
+                .or(openPlaces)
+                .gt('expires_at', new Date().toISOString()),
+              nookFence,
+              CONTENT_ORIGIN,
+              'scope.eq.company',
+            )
           : Promise.resolve({ data: [] }),
         this.admin
           .from('feed_likes')

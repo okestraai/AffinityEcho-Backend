@@ -25,8 +25,7 @@ import { MentorshipProfileService } from '../services/mentorship-profile.service
 import { CreateMentorProfileDto } from '../dto/create-mentor-profile.dto';
 import { UpdateMentorProfileDto } from '../dto/update-mentor-profile.dto';
 import { CreateMenteeProfileDto } from '../dto/create-mentee-profile.dto';
-import { UpdateMenteeProfileDto } from '../dto/update-mentee-profile.dto';
-import { GeoSection } from '../../geo/geo-section.decorator';
+import { UpdateMenteeProfileDto } from '../dto/update-mentee-profile.dto';
 
 // Interface for authenticated user
 interface AuthenticatedRequest {
@@ -39,7 +38,6 @@ interface AuthenticatedRequest {
 
 @ApiTags('mentorship-profiles')
 @ApiBearerAuth('access-token')
-@GeoSection('mentorship')
 @Controller('mentorship-profiles')
 @UseGuards(JwtAuthGuard)
 export class MentorshipProfileController {

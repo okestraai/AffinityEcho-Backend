@@ -21,6 +21,11 @@ import { Queue } from 'bullmq';
 import { SpacesService } from '../../spaces/spaces.service';
 import { filterValue } from '../../../database/query-builder';
 import { STUDENTS_SPACE } from '../../spaces/spaces.constants';
+import {
+  CONTENT_ORIGIN,
+  applyFence,
+  requestOrigin,
+} from '../../geo/geo-content';
 @Injectable()
 export class NooksService {
   private admin;
@@ -100,6 +105,13 @@ export class NooksService {
         `scope.eq.global,company_name.is.null${spaceFilter}`,
       );
     }
+    // Public nooks are geofenced by where they were started from; company nooks are not.
+    supabaseQuery = applyFence(
+      supabaseQuery,
+      await this.spaces.fenceFor(viewer, 'nooks'),
+      CONTENT_ORIGIN,
+      'scope.eq.company',
+    );
 
     if (filters.temperature && filters.temperature !== 'all') {
       supabaseQuery = supabaseQuery.eq('temperature', filters.temperature);
@@ -192,7 +204,7 @@ export class NooksService {
 
     const { data: nook, error } = await this.admin
       .from('nooks')
-      .insert([insertData])
+      .insert([{ ...insertData, ...requestOrigin() }])
       .select(
         `
         id,
@@ -267,6 +279,9 @@ export class NooksService {
 
     const viewer = await this.spaces.forUser(userId);
     this.spaces.assertCanSee(viewer, userId, nook, 'nook.view');
+    // A public nook from outside the member's geofence bubble doesn't exist for them.
+    if (nook.scope !== 'company' && nook.creator_id !== userId)
+      await this.spaces.assertFenced(viewer, 'nooks', nook, 'Nook');
 
     if (!nook.is_active || new Date(nook.expires_at) < new Date()) {
       throw new BadRequestException(MSG.NOOK.EXPIRED);
@@ -692,21 +707,23 @@ export class NooksService {
       };
     }
 
-    const {
-      data: nooks,
-      error,
-      count,
-    } = await this.admin
-      .from('nooks')
-      .select(
-        `*, user_profile:creator_id(id, username, avatar, bio, first_name_encrypted, last_name_encrypted, is_company_verified)`,
-        { count: 'exact' },
-      )
-      .in('id', nookIds)
-      .eq('is_active', true)
-      .or('is_hidden.is.null,is_hidden.eq.false')
-      .gt('expires_at', new Date().toISOString())
-      .range(from, to);
+    // Bookmarked public nooks from outside the member's geofence bubble aren't shown.
+    const bookmarkQuery = applyFence(
+      this.admin
+        .from('nooks')
+        .select(
+          `*, user_profile:creator_id(id, username, avatar, bio, first_name_encrypted, last_name_encrypted, is_company_verified)`,
+          { count: 'exact' },
+        )
+        .in('id', nookIds)
+        .eq('is_active', true)
+        .or('is_hidden.is.null,is_hidden.eq.false')
+        .gt('expires_at', new Date().toISOString()),
+      await this.spaces.fenceFor(await this.spaces.forUser(userId), 'nooks'),
+      CONTENT_ORIGIN,
+      'scope.eq.company',
+    );
+    const { data: nooks, error, count } = await bookmarkQuery.range(from, to);
 
     if (error) throw new BadRequestException(MSG.NOOK.BOOKMARKS_FAILED);
 
