@@ -54,7 +54,7 @@ export class CoachSafetyService {
   ) {
     this.safetyModel =
       this.config.get<string>('COACH_SAFETY_MODEL') ||
-      'meta-llama/Llama-3.1-8B-Instruct-Turbo';
+      'deepseek-ai/DeepSeek-V4.1-Flash';
     this.crisisMessage =
       this.config.get<string>('COACH_CRISIS_MESSAGE') ||
       "I want to pause our coaching here because what you've shared sounds really serious, and you deserve support from someone trained for this. If you're in immediate danger, please contact your local emergency number now. In the US you can call or text 988 for the Suicide and Crisis Lifeline, any time. You can also reach workplace or local support services, if available. I'm not able to help with this myself, but I care that you get the right support.";

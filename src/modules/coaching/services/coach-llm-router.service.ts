@@ -1,7 +1,7 @@
 /**
  * Hybrid LLM router for the coaching agent.
  *
- *   Live coaching turn  → Together.ai  (Llama-3.3-70B-Instruct-Turbo by default)
+ *   Live coaching turn  → Together.ai  (DeepSeek-V4.1-Flash by default)
  *   Background / batch   → self-hosted vLLM  (Llama-3.1-8B, free + fully private)
  *
  * This service re-implements thin clients for both providers so the coaching
@@ -40,7 +40,7 @@ export class CoachLlmRouterService {
       'https://api.together.xyz/v1';
     this.coachModel =
       this.config.get<string>('TOGETHER_COACH_MODEL') ||
-      'meta-llama/Llama-3.3-70B-Instruct-Turbo';
+      'deepseek-ai/DeepSeek-V4.1-Flash';
     this.togetherTimeoutMs = parseInt(
       this.config.get<string>('COACH_TURN_TIMEOUT_MS') || '20000',
       10,
