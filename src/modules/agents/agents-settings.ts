@@ -1,0 +1,145 @@
+import { BadRequestException } from '@nestjs/common';
+import { getPool } from '../../database/pg-client';
+import logger from '../../common/utils/logger.util';
+
+// Beta activity agents. Off until an admin turns them on.
+export const AGENT_NAMES = ['forum', 'nook', 'feed', 'conversation', 'engagement'] as const;
+export type AgentName = (typeof AGENT_NAMES)[number];
+
+export interface AgentQuotas {
+  topics: number;
+  nooks: number;
+  posts: number;
+  comments: number;
+  engagements: number;
+}
+
+export interface AgentsSettings {
+  enabled: boolean;
+  agents: Record<AgentName, boolean>;
+  // Platform-wide actions per day.
+  quotas: AgentQuotas;
+  // Most actions one test account takes in a day.
+  max_per_persona: number;
+  llm: 'vllm' | 'together';
+  // Non-seed accounts (internal testers) whose content agents may engage. Frozen at setup, so
+  // anyone who signs up later is never engaged.
+  tester_user_ids: string[];
+}
+
+export const QUOTA_LIMITS: Record<keyof AgentQuotas, number> = {
+  topics: 500,
+  nooks: 200,
+  posts: 500,
+  comments: 2000,
+  engagements: 5000,
+};
+
+export const AGENTS_DEFAULTS: AgentsSettings = {
+  enabled: false,
+  agents: { forum: true, nook: true, feed: true, conversation: true, engagement: true },
+  quotas: { topics: 30, nooks: 10, posts: 40, comments: 150, engagements: 500 },
+  max_per_persona: 12,
+  llm: 'vllm',
+  tester_user_ids: [],
+};
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const wholeIn = (v: unknown, min: number, max: number) =>
+  typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max;
+
+// Refuses unknown keys and out-of-range values, so a bad save can't change what agents do.
+export function checkAgentsSettings(value: Record<string, unknown>): Partial<AgentsSettings> {
+  const out: Partial<AgentsSettings> = {};
+  for (const [key, v] of Object.entries(value ?? {})) {
+    switch (key) {
+      case 'enabled':
+        if (typeof v !== 'boolean') throw new BadRequestException('Agents must be on or off');
+        out.enabled = v;
+        break;
+      case 'agents': {
+        if (!v || typeof v !== 'object' || Array.isArray(v))
+          throw new BadRequestException('agents must list each agent as on or off');
+        const agents = { ...AGENTS_DEFAULTS.agents };
+        for (const [name, on] of Object.entries(v as Record<string, unknown>)) {
+          if (!AGENT_NAMES.includes(name as AgentName) || typeof on !== 'boolean')
+            throw new BadRequestException(`Unknown agent or value: ${name}`);
+          agents[name as AgentName] = on;
+        }
+        out.agents = agents;
+        break;
+      }
+      case 'quotas': {
+        if (!v || typeof v !== 'object' || Array.isArray(v))
+          throw new BadRequestException('quotas must be an object');
+        const quotas = { ...AGENTS_DEFAULTS.quotas };
+        for (const [name, n] of Object.entries(v as Record<string, unknown>)) {
+          const limit = QUOTA_LIMITS[name as keyof AgentQuotas];
+          if (limit === undefined) throw new BadRequestException(`Unknown quota: ${name}`);
+          if (!wholeIn(n, 0, limit))
+            throw new BadRequestException(`${name} must be a whole number from 0 to ${limit}`);
+          quotas[name as keyof AgentQuotas] = n as number;
+        }
+        out.quotas = quotas;
+        break;
+      }
+      case 'max_per_persona':
+        if (!wholeIn(v, 1, 100))
+          throw new BadRequestException('Actions per account must be a whole number from 1 to 100');
+        out.max_per_persona = v as number;
+        break;
+      case 'llm':
+        if (v !== 'vllm' && v !== 'together')
+          throw new BadRequestException('llm must be vllm or together');
+        out.llm = v;
+        break;
+      case 'tester_user_ids':
+        if (!Array.isArray(v) || v.some((id) => typeof id !== 'string' || !UUID.test(id)))
+          throw new BadRequestException('tester_user_ids must be a list of user ids');
+        out.tester_user_ids = [...new Set(v as string[])];
+        break;
+      default:
+        throw new BadRequestException(`Unknown agents setting: ${key}`);
+    }
+  }
+  return out;
+}
+
+function settle(saved: unknown): AgentsSettings {
+  const result: AgentsSettings = structuredClone(AGENTS_DEFAULTS);
+  if (!saved || typeof saved !== 'object') return result;
+  for (const [key, v] of Object.entries(saved as Record<string, unknown>)) {
+    try {
+      Object.assign(result, checkAgentsSettings({ [key]: v }));
+    } catch {
+      /* keep the default */
+    }
+  }
+  return result;
+}
+
+const CACHE_MS = 30_000;
+let cache: { at: number; value: AgentsSettings } | null = null;
+let generation = 0;
+
+// Current settings, read again at most every 30 seconds.
+export async function agentsSettings(): Promise<AgentsSettings> {
+  if (cache && Date.now() - cache.at <= CACHE_MS) return cache.value;
+  const started = generation;
+  try {
+    const { rows } = await getPool().query(
+      "SELECT value FROM system_settings WHERE key = 'agents'",
+    );
+    const value = settle(rows[0]?.value);
+    if (started === generation) cache = { at: Date.now(), value };
+    return value;
+  } catch (error: any) {
+    logger.warn('Could not read agents settings; agents stay off', { error: error?.message });
+    return cache?.value ?? structuredClone(AGENTS_DEFAULTS);
+  }
+}
+
+export function clearAgentsSettingsCache(): void {
+  generation += 1;
+  cache = null;
+}

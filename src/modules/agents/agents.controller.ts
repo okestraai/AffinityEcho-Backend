@@ -1,0 +1,56 @@
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Get,
+  Post,
+  Query,
+  UseGuards,
+} from '@nestjs/common';
+import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { AdminGuard } from '../../common/guards/admin.guard';
+import { SuperAdminGuard } from '../../common/guards/super-admin.guard';
+import { AgentsConductorService } from './agents-conductor.service';
+import { AgentQuotas, QUOTA_LIMITS } from './agents-settings';
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+@ApiTags('Admin · Activity agents')
+@Controller('admin/agents')
+@UseGuards(JwtAuthGuard)
+@ApiBearerAuth('access-token')
+export class AgentsController {
+  constructor(private readonly conductor: AgentsConductorService) {}
+
+  @Post('run')
+  @UseGuards(SuperAdminGuard)
+  @ApiOperation({ summary: 'Run a small batch of agent activity now (optionally as a dry run)' })
+  async run(@Body() body: { dryRun?: boolean; quotas?: Partial<AgentQuotas> }) {
+    if (body?.dryRun !== undefined && typeof body.dryRun !== 'boolean')
+      throw new BadRequestException('dryRun must be true or false');
+    const quotas: Partial<AgentQuotas> = {};
+    for (const [k, v] of Object.entries(body?.quotas ?? {})) {
+      if (!(k in QUOTA_LIMITS) || typeof v !== 'number' || !Number.isInteger(v) || v < 0 || v > 50)
+        throw new BadRequestException(`quotas.${k} must be a whole number from 0 to 50`);
+      quotas[k as keyof AgentQuotas] = v;
+    }
+    const runId = await this.conductor.runNow({ dryRun: body?.dryRun, quotas });
+    return { runId };
+  }
+
+  @Get('runs')
+  @UseGuards(AdminGuard)
+  @ApiOperation({ summary: 'Latest agent runs with what each agent did' })
+  runs(@Query('limit') limit?: string) {
+    return this.conductor.listRuns(limit ? Number(limit) || 10 : 10);
+  }
+
+  @Get('actions')
+  @UseGuards(AdminGuard)
+  @ApiOperation({ summary: 'What one run did' })
+  actions(@Query('runId') runId: string, @Query('limit') limit?: string) {
+    if (!runId || !UUID.test(runId)) throw new BadRequestException('runId is required');
+    return this.conductor.listActions(runId, limit ? Number(limit) || 50 : 50);
+  }
+}

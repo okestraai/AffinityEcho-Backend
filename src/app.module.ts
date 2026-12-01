@@ -24,6 +24,7 @@ import { AdminModule } from './modules/admin/admin.module';
 import { RedisModule } from './common/services/redis.module';
 import { CompaniesModule } from './modules/companies/companies.module';
 import { GeoModule } from './modules/geo/geo.module';
+import { AgentsModule } from './modules/agents/agents.module';
 import { BullModule } from '@nestjs/bullmq';
 import { getBullConfig } from './config/bull.config';
 import { ScheduleModule } from '@nestjs/schedule';
@@ -83,6 +84,7 @@ import { AnalyticsModule } from './modules/analytics/analytics.module';
     AnalyticsModule,
     CompaniesModule,
     GeoModule,
+    AgentsModule,
   ],
   controllers: [AppController],
   providers: [

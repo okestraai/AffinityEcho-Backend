@@ -7,6 +7,9 @@ import {
   IsOptional,
   IsIn,
   Matches,
+  IsInt,
+  Min,
+  Max,
 } from 'class-validator';
 import { AUDIENCES, Audience } from '../../spaces/spaces.constants';
 
@@ -75,4 +78,16 @@ export class CreateNookDto {
   @IsArray()
   @IsString({ each: true })
   hashtags?: string[];
+
+  @ApiPropertyOptional({
+    description: 'Hours until the nook expires: 1 to 24 (default 24). Nooks never last longer than a day.',
+    example: 6,
+    minimum: 1,
+    maximum: 24,
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(24)
+  expiresInHours?: number;
 }

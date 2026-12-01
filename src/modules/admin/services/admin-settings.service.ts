@@ -18,6 +18,11 @@ import {
   checkGeofenceSettings,
   clearGeofenceSettingsCache,
 } from '../../geo/geofence-settings';
+import {
+  AGENTS_DEFAULTS,
+  checkAgentsSettings,
+  clearAgentsSettingsCache,
+} from '../../agents/agents-settings';
 
 const VALID_KEYS = [
   'general',
@@ -27,6 +32,7 @@ const VALID_KEYS = [
   'events',
   'storage',
   'geofence',
+  'agents',
 ] as const;
 type SettingKey = (typeof VALID_KEYS)[number];
 
@@ -54,10 +60,14 @@ export class AdminSettingsService {
       events: { ...EVENT_DEFAULTS },
       storage: { ...STORAGE_DEFAULTS },
       geofence: { ...GEOFENCE_DEFAULTS, rules: [] },
+      agents: structuredClone(AGENTS_DEFAULTS),
     };
     for (const row of data ?? []) {
       settings[row.key] =
-        row.key === 'events' || row.key === 'storage' || row.key === 'geofence'
+        row.key === 'events' ||
+        row.key === 'storage' ||
+        row.key === 'geofence' ||
+        row.key === 'agents'
           ? { ...settings[row.key], ...row.value }
           : row.value;
     }
@@ -92,6 +102,8 @@ export class AdminSettingsService {
       );
     // Geofence rules decide who sees whole sections, so they are checked strictly too.
     if (key === 'geofence') value = checkGeofenceSettings(value);
+    // Agents act as test accounts across the app, so their settings are checked strictly too.
+    if (key === 'agents') value = checkAgentsSettings(value);
 
     // Merged inside the database in one step, so two admins saving at once both keep their change.
     let data: {
@@ -115,6 +127,7 @@ export class AdminSettingsService {
       throw new BadRequestException('Could not save the settings');
     }
     if (key === 'events' || key === 'storage') clearEventSettingsCache();
+    if (key === 'agents') clearAgentsSettingsCache();
     if (key === 'geofence') {
       clearGeofenceSettingsCache();
       // Cached topic lists and feeds were built under the old rules.

@@ -182,7 +182,9 @@ export class NooksService {
   }
 
   async create(createNookDto: CreateNookDto, userId: string) {
-    const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    // A nook lasts 1 to 24 hours (24 by default) and never longer.
+    const hours = Math.min(24, Math.max(1, createNookDto.expiresInHours ?? 24));
+    const expiresAt = new Date(Date.now() + hours * 60 * 60 * 1000);
 
     const insertData: any = {
       ...createNookDto,
@@ -191,6 +193,7 @@ export class NooksService {
     };
 
     delete insertData.audience;
+    delete insertData.expiresInHours;
     // The space comes from the server's view of the member.
     if (createNookDto.audience || createNookDto.scope === 'company') {
       const viewer = await this.spaces.forUser(userId);
