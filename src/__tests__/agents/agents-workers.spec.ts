@@ -5,6 +5,8 @@ import {
   chooseReply,
   followUpDelays,
   isBusy,
+  nearDuplicate,
+  rankForums,
   replyAllowed,
 } from '../../modules/agents/agents-workers.service';
 import { manualOffset } from '../../modules/agents/agents-conductor.service';
@@ -54,6 +56,9 @@ describe('AgentsWorkersService', () => {
     context = {
       loadCast: jest.fn().mockResolvedValue([member('a'), member('b'), member('c')]),
       actionsToday: jest.fn().mockResolvedValue(new Map()),
+      actionsRecent: jest.fn().mockResolvedValue(new Map()),
+      forumActivity: jest.fn().mockResolvedValue(new Map()),
+      recentCreations: jest.fn().mockResolvedValue([]),
       canSee: jest.fn(() => true),
       isStudentsSpace: jest.fn(() => false),
       voiceCard: jest.fn().mockResolvedValue('Warm.'),
@@ -86,6 +91,61 @@ describe('AgentsWorkersService', () => {
       expect(opts.delay).toBeGreaterThan(0);
       expect(opts.delay).toBeLessThanOrEqual(60 * MIN);
     }
+  });
+
+  it('starts topics in the quietest forum the cast can reach', async () => {
+    context.forums.mockResolvedValue([
+      { id: 'busy', name: 'Parenting', description: '', rules: [], space: null, isOtherTopics: false },
+      { id: 'quiet', name: 'Money & Life', description: '', rules: [], space: null, isOtherTopics: false },
+      { id: 'nobody', name: 'Wellbeing', description: '', rules: [], space: 'Staples Canada', isOtherTopics: false },
+    ]);
+    context.canSee.mockImplementation((_m: any, space: string | null) => space !== 'Staples Canada');
+    context.forumActivity.mockResolvedValue(new Map([['busy', { recent: 9, lastAt: Date.now() }]]));
+    llm.json.mockResolvedValue({ title: 'Rent went up again', content: 'Third year in a row.', tags: [] });
+    await build().run(job('forum'), AGENTS_DEFAULTS);
+    expect(api.call).toHaveBeenCalledWith(expect.anything(), 'POST', '/forum/topics', expect.objectContaining({ forumId: 'quiet' }));
+  });
+
+  it('gives the work to the accounts used least this week', async () => {
+    context.actionsRecent.mockResolvedValue(new Map([['a', 30], ['c', 12]]));
+    llm.json.mockResolvedValue({ content: 'Paid off the last of my card today.', tags: [] });
+    await build().run(job('feed'), AGENTS_DEFAULTS);
+    expect(api.call.mock.calls[0][0].id).toBe('b');
+  });
+
+  it('spreads posts across the cast instead of reusing a few accounts', () => {
+    const counts = new Map<string, number>();
+    const ids = Array.from({ length: 50 }, (_, i) => `m${i}`);
+    for (let i = 0; i < 200; i++) {
+      const first = rankForums(ids.map((id) => ({ id })), new Map([...counts].map(([k, n]) => [k, { recent: n, lastAt: 0 }])))[0].id;
+      counts.set(first, (counts.get(first) ?? 0) + 1);
+    }
+    expect(counts.size).toBe(50);
+    expect(Math.max(...counts.values())).toBeLessThanOrEqual(8);
+  });
+
+  it('rewrites a post that retells a recent story, and drops it if it still does', async () => {
+    context.recentCreations.mockResolvedValue(['Working late again and my kid asked if I still loved them: That hit hard. I work at a bank, long hours, and last night my 7-year-old asked, "Do you still love me?"']);
+    llm.json.mockResolvedValue({ content: 'Late night at work again and my son asked if I still love him. That hurt. Long hours at the bank and he asked me straight out.', tags: [] });
+    await build().run(job('feed'), AGENTS_DEFAULTS);
+    expect(llm.json).toHaveBeenCalledTimes(2);
+    expect(llm.json.mock.calls[1][1]).toContain('too close to something already posted');
+    expect(api.call).not.toHaveBeenCalled();
+    expect(inserts[0]).toMatchObject({ status: 'skipped' });
+
+    llm.json.mockReset();
+    llm.json
+      .mockResolvedValueOnce({ content: 'Late night at work again and my son asked if I still love him. Long hours at the bank.', tags: [] })
+      .mockResolvedValueOnce({ content: "Finally learned to make my grandmother's jollof without calling her.", tags: [] });
+    await build().run(job('feed'), AGENTS_DEFAULTS);
+    expect(api.call).toHaveBeenCalledWith(expect.anything(), 'POST', '/feeds/posts', expect.objectContaining({ content: expect.stringContaining('jollof') }));
+  });
+
+  it('spots retold stories but not posts that merely share a subject', () => {
+    const recent = ['Working late again and my kid asked if I still loved them: That hit hard. I work at a bank, long hours, and last night my 7-year-old asked, "Do you still love me?" I said yes, of course.'];
+    expect(nearDuplicate({ title: 'My son asked if I still love him after another late night', body: 'Bank hours are brutal.' }, recent)).not.toBeNull();
+    expect(nearDuplicate({ title: 'My daughter wants me at her recital', body: 'It clashes with quarter end. I am going anyway and telling my manager tomorrow.' }, recent)).toBeNull();
+    expect(nearDuplicate({ body: 'Negotiated a raise today. Brought numbers, stayed calm, got eight percent.' }, recent)).toBeNull();
   });
 
   it('makes no API calls in a dry run, only a preview', async () => {

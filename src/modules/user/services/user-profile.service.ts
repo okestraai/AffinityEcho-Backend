@@ -15,6 +15,7 @@ import { SpacesService, type UserSpaces } from '../../spaces/spaces.service';
 import { canSeeActivity } from '../../../common/utils/activity-access';
 import { isUUID } from 'class-validator';
 import { CONTENT_ORIGIN, fenceExpr } from '../../geo/geo-content';
+import { isAgentAccount } from '../../../common/utils/agent-account';
 
 // Matches no forum: keeps `forum_id NOT IN (...)` valid when nothing is hidden.
 const NO_FORUM = '00000000-0000-0000-0000-000000000000';
@@ -148,7 +149,8 @@ export class UserProfileService {
           show_activity,
           show_connections,
           years_experience,
-          is_company_verified
+          is_company_verified,
+          email
         `,
         )
         .eq('id', userId)
@@ -292,6 +294,9 @@ export class UserProfileService {
             ? followingCount
             : undefined,
         is_company_verified: profile.is_company_verified || false,
+        // Accounts run by the community agents; the profile page discloses this. The email
+        // itself is never returned.
+        is_ai_account: isAgentAccount(profile.email),
       };
 
       // Enforce field-level privacy for non-own profiles

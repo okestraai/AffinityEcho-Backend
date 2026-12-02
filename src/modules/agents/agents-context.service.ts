@@ -216,6 +216,57 @@ Interests: ${member.interests.join(', ') || 'not given'}`,
     return (data ?? []).map((p: any) => String(p.content).slice(0, 120));
   }
 
+  // Done actions per account over the last `days` days, so work spreads across the cast.
+  async actionsRecent(days = 7): Promise<Map<string, number>> {
+    const { data } = await this.admin
+      .from('agent_actions')
+      .select('persona_id')
+      .eq('status', 'done')
+      .gte('created_at', new Date(Date.now() - days * day).toISOString())
+      .limit(50000);
+    const counts = new Map<string, number>();
+    for (const r of data ?? []) if (r.persona_id) counts.set(r.persona_id, (counts.get(r.persona_id) ?? 0) + 1);
+    return counts;
+  }
+
+  // Topics started per forum in the last `days` days, and when the latest one went up.
+  async forumActivity(days = 7): Promise<Map<string, { recent: number; lastAt: number }>> {
+    const { data } = await this.admin
+      .from('forum_topics')
+      .select('forum_id, created_at')
+      .gte('created_at', new Date(Date.now() - days * day).toISOString())
+      .or('is_deleted.is.null,is_deleted.eq.false')
+      .limit(20000);
+    const out = new Map<string, { recent: number; lastAt: number }>();
+    for (const t of data ?? []) {
+      const cur = out.get(t.forum_id) ?? { recent: 0, lastAt: 0 };
+      cur.recent += 1;
+      cur.lastAt = Math.max(cur.lastAt, msOf(t.created_at) || 0);
+      out.set(t.forum_id, cur);
+    }
+    return out;
+  }
+
+  // Everything started recently anywhere (topics, posts, Nooks), newest first, as
+  // "title: opening" lines, so new content does not retell a story already told.
+  async recentCreations(days = 14, limit = 150): Promise<string[]> {
+    const since = new Date(Date.now() - days * day).toISOString();
+    const [topics, posts, nooks] = await Promise.all([
+      this.admin.from('forum_topics').select('title, content, created_at').gte('created_at', since).or('is_deleted.is.null,is_deleted.eq.false').order('created_at', { ascending: false }).limit(limit),
+      this.admin.from('feed_posts').select('content, created_at').gte('created_at', since).eq('is_archived', false).order('created_at', { ascending: false }).limit(limit),
+      this.admin.from('nooks').select('title, description, created_at').gte('created_at', since).order('created_at', { ascending: false }).limit(limit),
+    ]);
+    const rows = [
+      ...(topics.data ?? []).map((t: any) => ({ at: msOf(t.created_at), text: `${t.title}: ${t.content ?? ''}` })),
+      ...(posts.data ?? []).map((p: any) => ({ at: msOf(p.created_at), text: String(p.content ?? '') })),
+      ...(nooks.data ?? []).map((n: any) => ({ at: msOf(n.created_at), text: `${n.title}: ${n.description ?? ''}` })),
+    ];
+    return rows
+      .sort((a, b) => b.at - a.at)
+      .slice(0, limit)
+      .map((r) => r.text.replace(/\s+/g, ' ').trim().slice(0, 400));
+  }
+
   // Recent content by engageable authors that can still take comments, newest first.
   async openThreads(authors: Set<string>, days = 3): Promise<{ type: ThreadType; id: string; authorId: string; space: string | null; comments: number; createdAt: number }[]> {
     const since = new Date(Date.now() - days * day).toISOString();

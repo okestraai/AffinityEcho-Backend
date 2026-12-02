@@ -64,6 +64,33 @@ export function pickStyle(kind: StyleKind, rng: () => number = Math.random): Wri
   };
 }
 
+// Subject areas rotated per post or Nook, so the community does not drift onto one theme.
+export const SUBJECTS = [
+  'family and home life',
+  'money, bills or saving',
+  'health, sleep or energy',
+  'identity, culture or belonging',
+  'friendships or dating',
+  'a manager, coworker or team moment',
+  'career moves, pay or promotion',
+  'studying, exams or learning something new',
+  'a hobby, sport or creative project',
+  'moving, commuting or where you live',
+  'a small everyday frustration',
+  'faith, values or a hard decision',
+];
+
+export function pickSubject(rng: () => number = Math.random): string {
+  return SUBJECTS[Math.floor(rng() * SUBJECTS.length)];
+}
+
+// What has already been said across the community, which new content must not retell.
+export function avoidBlock(recent: string[], heading: string): string {
+  const lines = recent.slice(0, 40).map((t) => `- ${t.slice(0, 110)}`);
+  return `${heading} Do not retell any of these stories, situations or set-ups, even reworded or from a different person's angle (for example, not another "my kid asked me..." moment if one is listed). Pick something clearly different:
+${lines.join('\n') || '- none yet'}`;
+}
+
 export function styleLine(style: WritingStyle): string {
   return [
     `Length: ${style.words[0]} to ${style.words[1]} words.`,
@@ -120,8 +147,7 @@ export function forumPrompt(
 Start a new discussion topic in the forum "${forum.name}" in ${where}.
 Forum purpose: ${forum.description || 'general discussion'}${forum.rules.length ? `\nForum rules: ${forum.rules.join('; ')}` : ''}
 ${forum.isOtherTopics ? 'This is the "Other topics" forum: pick a subject that fits no other forum and give it a short label (1-3 words).' : ''}
-Recent topic titles here (do not repeat or closely copy them):
-${recentTitles.map((t) => `- ${t}`).join('\n') || '- none yet'}
+${avoidBlock(recentTitles, 'Already posted recently (this forum first, then the wider community).')}
 
 Vary the kind of topic: a question, an experience, a dilemma, a small win, a vent, or advice-seeking. Titles read like a person typed them, not like a headline.
 ${styleLine(style)} (This is the body length.)
@@ -137,14 +163,15 @@ export function nookPrompt(
   hours: number,
   recentTitles: string[],
   style: WritingStyle = pickStyle('nook'),
+  subject: string = pickSubject(),
 ) {
   return {
     system: COMMUNITY,
     user: `${persona(member, voice)}
 
 Open a Nook: a temporary room that disappears in ${hours} hour${hours === 1 ? '' : 's'}, in ${where}. Nooks are for timely, candid conversations people want to have now (something that happened today, a decision this week, a feeling right now).
-Recent Nook titles (do not repeat them):
-${recentTitles.map((t) => `- ${t}`).join('\n') || '- none yet'}
+Subject area this time: ${subject}.
+${avoidBlock(recentTitles, 'Already posted recently across the community.')}
 
 The description is the first thing people read in the room, written as you, about what is on your mind right now.
 ${styleLine(style)} (This is the description length.)
@@ -158,14 +185,15 @@ export function feedPrompt(
   where: string,
   recentSnippets: string[],
   style: WritingStyle = pickStyle('post'),
+  subject: string = pickSubject(),
 ) {
   return {
     system: COMMUNITY,
     user: `${persona(member, voice)}
 
 Write a feed post for ${where}. Feed posts are short updates: a reflection, a win, a vent, a question to the community, something you learned, or a resource described in words (no links).
-Recent posts by others (do not echo them):
-${recentSnippets.map((t) => `- ${t}`).join('\n') || '- none yet'}
+Subject area this time: ${subject}.
+${avoidBlock(recentSnippets, 'Already posted recently across the community.')}
 
 ${styleLine(style)}
 JSON: {"content": "the post", "tags": ["1-3 lowercase words"], "anonymous": true or false}`,

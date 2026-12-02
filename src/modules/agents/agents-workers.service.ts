@@ -28,6 +28,7 @@ import {
   humanize,
   nookPrompt,
   pickStyle,
+  pickSubject,
   spaceLine,
 } from './agents-prompts';
 
@@ -47,6 +48,79 @@ const tagsOf = (v: unknown, max: number) =>
     .map((t) => String(t).toLowerCase().replace(/[^a-z0-9-]/g, ''))
     .filter(Boolean)
     .slice(0, max);
+
+// A random order that strongly favours the least-used: weight 1/(1+uses)^2, sampled without
+// replacement (Efraimidis-Spirakis). Busy accounts and busy forums still appear, just rarely first.
+export function fairOrder<T>(items: T[], usesOf: (item: T) => number, rng: () => number = Math.random): T[] {
+  return items
+    .map((item) => {
+      const w = 1 / (1 + Math.max(0, usesOf(item))) ** 2;
+      return { item, key: Math.log(Math.max(rng(), 1e-12)) / w };
+    })
+    .sort((a, b) => b.key - a.key)
+    .map((x) => x.item);
+}
+
+// Forums to try for a new topic, quietest first: fewest topics this week, and a forum that got a
+// topic in the last 12 hours counts as busier still.
+export function rankForums<F extends { id: string }>(
+  forums: F[],
+  activity: Map<string, { recent: number; lastAt: number }>,
+  rng: () => number = Math.random,
+  now = Date.now(),
+): F[] {
+  return fairOrder(
+    forums,
+    (f) => {
+      const a = activity.get(f.id);
+      if (!a) return 0;
+      return a.recent + (now - a.lastAt < 12 * 60 * MINUTE ? 2 : 0);
+    },
+    rng,
+  );
+}
+
+const STOP = new Set(
+  'the and that this with have from your just about what when they them their there been were would could should into over after again still some more than then also only very really because which while where being does anyone else feel like even know today dont didnt cant wont ive im its it’s you’re i’m'.split(' '),
+);
+const stems = (text: string) =>
+  new Set(
+    String(text ?? '')
+      .toLowerCase()
+      .replace(/[^a-z\s]/g, ' ')
+      .split(/\s+/)
+      .filter((w) => w.length >= 4 && !STOP.has(w))
+      .map((w) => w.slice(0, 4)),
+  );
+const overlap = (a: Set<string>, b: Set<string>) => {
+  if (!a.size || !b.size) return 0;
+  let n = 0;
+  for (const w of a) if (b.has(w)) n++;
+  return n < 6 ? 0 : n / Math.min(a.size, b.size);
+};
+// Two short titles about the same thing: most words shared, measured against the longer one so a
+// title never "matches" a whole post body that happens to contain its words.
+const sameTitle = (a: Set<string>, b: Set<string>) => {
+  if (b.size > 14) return false;
+  let n = 0;
+  for (const w of a) if (b.has(w)) n++;
+  return n >= 3 && n / Math.max(a.size, b.size) >= 0.5;
+};
+
+// The recent item a draft retells, if any: a near-identical opening line (title) or a body that
+// shares most of its distinctive words with something already posted.
+export function nearDuplicate(draft: { title?: string; body: string }, recent: string[]): string | null {
+  const title = stems(draft.title ?? '');
+  const body = stems(`${draft.title ?? ''} ${draft.body}`);
+  for (const r of recent) {
+    const [head] = r.split(':');
+    const rTitle = stems(head);
+    if (title.size >= 3 && rTitle.size >= 3 && sameTitle(title, rTitle)) return r;
+    const rBody = stems(r);
+    if (body.size >= 8 && rBody.size >= 8 && overlap(body, rBody) >= 0.5) return r;
+  }
+  return null;
+}
 
 // The id of what an API call created, whatever shape the endpoint answers with.
 export function idOf(result: any): string | null {
@@ -112,7 +186,8 @@ export function chooseReply(thread: Thread, people: string[], rng: () => number 
 
   const fresh = people.filter((id) => id !== author && !spoken.has(id));
   if (fresh.length) {
-    return { mode: 'new', memberId: pick(fresh, rng), parent: null, allowed: comments.map((_, i) => i) };
+    // `people` arrive least-used first, so the first fresh voice keeps work spread across the cast.
+    return { mode: 'new', memberId: fresh[0], parent: null, allowed: comments.map((_, i) => i) };
   }
 
   // Someone who already commented comes back, only ever to answer another person.
@@ -164,15 +239,31 @@ export class AgentsWorkersService {
     }
   }
 
-  // Members who can still act today, optionally limited to a space.
+  // Members who can still act today, optionally limited to a space, least-used this week first
+  // (randomly, but weighted), so the same few accounts are not the ones always posting.
   private async eligible(settings: AgentsSettings, space: string | null, exclude: string[] = []) {
-    const [cast, counts] = await Promise.all([this.context.loadCast(), this.context.actionsToday()]);
-    return cast.filter(
+    const [cast, counts, week] = await Promise.all([this.context.loadCast(), this.context.actionsToday(), this.context.actionsRecent(7)]);
+    const open = cast.filter(
       (m) =>
         this.context.canSee(m, space) &&
         !exclude.includes(m.id) &&
         (counts.get(m.id) ?? 0) < settings.max_per_persona,
     );
+    return fairOrder(open, (m) => week.get(m.id) ?? 0, this.rng);
+  }
+
+  // Asks the model for new content, and once more if the draft retells something already posted.
+  private async draft(prompt: { system: string; user: string }, settings: AgentsSettings, textOf: (out: any) => { title?: string; body: string }, recent: string[]) {
+    let out = await this.llm.json<any>(prompt.system, prompt.user, { prefer: settings.llm });
+    let dup = nearDuplicate(textOf(out), recent);
+    if (dup) {
+      const retry = `${prompt.user}
+
+Your first idea was too close to something already posted: "${dup.slice(0, 160)}". Write about a completely different situation.`;
+      out = await this.llm.json<any>(prompt.system, retry, { prefer: settings.llm });
+      dup = nearDuplicate(textOf(out), recent);
+    }
+    return { out, dup };
   }
 
   private where(space: string | null): string {
@@ -200,20 +291,26 @@ export class AgentsWorkersService {
 
   // 1. Forum agent: starts a topic in a forum the member belongs to.
   private async forum(job: AgentJob, settings: AgentsSettings) {
-    const forums = await this.context.forums();
-    const pool = chance(0.3) ? forums.filter((f) => f.isOtherTopics) : forums.filter((f) => !f.isOtherTopics);
+    // Quietest forums first, among those the cast can post in, so every forum keeps moving.
+    const [forums, activity, cast] = await Promise.all([this.context.forums(), this.context.forumActivity(), this.context.loadCast()]);
+    const reachable = forums.filter((f) => cast.some((m) => this.context.canSee(m, f.space)));
     let member: CastMember | null = null;
     let forum = null as (typeof forums)[number] | null;
-    for (let i = 0; i < 6 && !member; i++) {
-      forum = pick(pool.length ? pool : forums);
-      const people = await this.eligible(settings, forum.space);
-      if (people.length) member = pick(people);
+    for (const candidate of rankForums(reachable, activity, this.rng).slice(0, 6)) {
+      const people = await this.eligible(settings, candidate.space);
+      if (people.length) {
+        forum = candidate;
+        member = people[0];
+        break;
+      }
     }
     if (!member || !forum) return this.log(job, null, 'create_topic', { status: 'skipped', error: 'No member can post in the chosen forums today' });
 
     const voice = await this.context.voiceCard(member);
-    const prompt = forumPrompt(member, voice, forum, this.where(forum.space), await this.context.recentTopicTitles(forum.id), pickStyle('topic', this.rng));
-    const out = await this.llm.json<any>(prompt.system, prompt.user, { prefer: settings.llm });
+    const recent = [...(await this.context.recentTopicTitles(forum.id)), ...(await this.context.recentCreations())];
+    const prompt = forumPrompt(member, voice, forum, this.where(forum.space), recent, pickStyle('topic', this.rng));
+    const { out, dup } = await this.draft(prompt, settings, (o) => ({ title: o?.title, body: String(o?.content ?? '') }), recent);
+    if (dup) return this.log(job, member, 'create_topic', { status: 'skipped', targetType: 'forum', targetId: forum.id, error: `Too close to a recent post: ${dup.slice(0, 120)}` });
     const body: Record<string, unknown> = {
       title: clip(humanize(out?.title), 200),
       content: clip(humanize(out?.content), 5000),
@@ -243,12 +340,14 @@ export class AgentsWorkersService {
     const space = roll < 0.55 || !companies.length ? null : roll < 0.85 || !hasStudents ? pick(companies) : 'Students';
     const people = await this.eligible(settings, space);
     if (!people.length) return this.log(job, null, 'create_nook', { status: 'skipped', error: `No member can open a Nook in ${space ?? 'Global'} today` });
-    const member = pick(people);
+    const member = people[0];
     const hours = 1 + Math.floor(Math.random() * 24); // 1..24, never longer
 
     const voice = await this.context.voiceCard(member);
-    const prompt = nookPrompt(member, voice, this.where(space), hours, await this.context.recentNookTitles(), pickStyle('nook', this.rng));
-    const out = await this.llm.json<any>(prompt.system, prompt.user, { prefer: settings.llm });
+    const recent = await this.context.recentCreations();
+    const prompt = nookPrompt(member, voice, this.where(space), hours, recent, pickStyle('nook', this.rng), pickSubject(this.rng));
+    const { out, dup } = await this.draft(prompt, settings, (o) => ({ title: o?.title, body: String(o?.description ?? '') }), recent);
+    if (dup) return this.log(job, member, 'create_nook', { status: 'skipped', error: `Too close to a recent post: ${dup.slice(0, 120)}` });
     const urgency = ['low', 'medium', 'high'].includes(out?.urgency) ? out.urgency : 'medium';
     const body = {
       title: clip(humanize(out?.title), 200),
@@ -275,12 +374,14 @@ export class AgentsWorkersService {
   private async feed(job: AgentJob, settings: AgentsSettings) {
     const people = await this.eligible(settings, null);
     if (!people.length) return this.log(job, null, 'create_post', { status: 'skipped', error: 'No member can post today' });
-    const member = pick(people);
+    const member = people[0];
     const roll = Math.random();
     const space = roll < 0.7 ? null : member.isStudent && roll > 0.9 ? 'Students' : member.company;
     const voice = await this.context.voiceCard(member);
-    const prompt = feedPrompt(member, voice, this.where(space), await this.context.recentPostSnippets(), pickStyle('post', this.rng));
-    const out = await this.llm.json<any>(prompt.system, prompt.user, { prefer: settings.llm });
+    const recent = await this.context.recentCreations();
+    const prompt = feedPrompt(member, voice, this.where(space), recent, pickStyle('post', this.rng), pickSubject(this.rng));
+    const { out, dup } = await this.draft(prompt, settings, (o) => ({ body: String(o?.content ?? '') }), recent);
+    if (dup) return this.log(job, member, 'create_post', { status: 'skipped', error: `Too close to a recent post: ${dup.slice(0, 120)}` });
     const body = {
       content: clip(humanize(out?.content), 5000),
       visibility: space ? 'company' : 'global',
@@ -381,7 +482,7 @@ export class AgentsWorkersService {
     const authors = await this.context.engageableAuthors(settings);
     const people = await this.eligible(settings, null);
     if (!people.length) return this.log(job, null, 'engage', { status: 'skipped', error: 'No member can act today' });
-    const member = pick(people);
+    const member = people[0];
     const visible = (await this.context.engageTargets(authors)).filter(
       (t) => t.authorId !== member.id && this.context.canSee(member, t.space),
     );
