@@ -190,6 +190,19 @@ describe('AgentsWorkersService', () => {
     expect(body).toMatchObject({ topicId: 't1', parentCommentId: 'c1', content: 'What helped me was a short walk at lunch.' });
   });
 
+  it('joins a company forum before commenting in it for the first time', async () => {
+    context.isForumMember = jest.fn().mockResolvedValue(false);
+    context.thread.mockResolvedValue({ ...thread('a', [{ id: 'c1', userId: 'b' }]), space: 'Google', forumId: 'f9' });
+    llm.json.mockResolvedValue({ content: 'Same team, same feeling.', reply_to: null });
+    await build().run(job('conversation', { target: { type: 'topic', id: 't1' } }), AGENTS_DEFAULTS);
+    expect(api.call.mock.calls.map((c: any[]) => c[2])).toEqual(['/forum/f9/join', '/forum/comments']);
+
+    api.call.mockClear();
+    context.isForumMember.mockResolvedValue(true);
+    await build().run(job('conversation', { target: { type: 'topic', id: 't1' } }), AGENTS_DEFAULTS);
+    expect(api.call.mock.calls.map((c: any[]) => c[2])).toEqual(['/forum/comments']);
+  });
+
   it('lets the author answer only under someone else\'s comment', async () => {
     context.loadCast.mockResolvedValue([member('a'), member('b')]);
     context.thread.mockResolvedValue(thread('a', [{ id: 'c1', userId: 'b' }]));

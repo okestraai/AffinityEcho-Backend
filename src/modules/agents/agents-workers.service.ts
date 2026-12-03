@@ -5,7 +5,8 @@ import { Queue } from 'bullmq';
 import { supabaseAdmin } from '../../database/supabase.client';
 import { AgentsContextService, CastMember, Thread, ThreadComment, ThreadType } from './agents-context.service';
 import { AgentsLlmClient } from './agents-llm.client';
-import { ApiActor, ApiActionError } from './api-actor';
+import { ApiActor, ApiActionError, Persona } from './api-actor';
+import { AgentsOnboardingService } from './agents-onboarding.service';
 import { AgentsSettings } from './agents-settings';
 import {
   AGENTS_QUEUE,
@@ -220,6 +221,7 @@ export class AgentsWorkersService {
     private readonly api: ApiActor,
     @InjectQueue(AGENTS_QUEUE) private readonly queue: Queue,
     private readonly conductor: AgentsConductorService,
+    private readonly onboarding?: AgentsOnboardingService,
   ) {
     this.admin = supabaseAdmin(config);
   }
@@ -234,6 +236,9 @@ export class AgentsWorkersService {
         return this.feed(job, settings);
       case 'conversation':
         return this.conversation(job, settings);
+      case 'onboarding':
+        if (!this.onboarding) throw new Error('Onboarding agent is not available');
+        return this.onboarding.run(job, settings, this.log.bind(this));
       case 'engagement':
         return job.engage ? this.engageItem(job) : this.engagement(job, settings);
     }
@@ -450,6 +455,10 @@ Your first idea was too close to something already posted: "${dup.slice(0, 160)}
     const parentId = parent?.id;
     let created: any;
     if (thread.type === 'topic') {
+      // In a company or Students forum, people join before they take part, as in the app.
+      if (thread.space && thread.forumId && !(await this.context.isForumMember(member.id, thread.forumId))) {
+        await this.api.call(member, 'POST', `/forum/${thread.forumId}/join`).catch(() => undefined);
+      }
       created = await this.api.call(member, 'POST', '/forum/comments', { topicId: thread.id, content, parentCommentId: parentId, isAnonymous: chance(0.6) });
     } else if (thread.type === 'nook') {
       created = await this.api.call(member, 'POST', `/nooks/${thread.id}/messages`, { content, parent_message_id: parentId, is_anonymous: true });
@@ -565,7 +574,7 @@ Your first idea was too close to something already posted: "${dup.slice(0, 160)}
 
   async log(
     job: AgentJob,
-    member: CastMember | null,
+    member: Persona | null,
     action: string,
     entry: {
       status: 'done' | 'failed' | 'skipped' | 'dry_run';

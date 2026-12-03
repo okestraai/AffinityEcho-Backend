@@ -51,6 +51,8 @@ export interface Thread {
   // Null for Global / public content; otherwise its space.
   space: string | null;
   where: string;
+  // Topics only: the forum it sits in.
+  forumId?: string;
   createdAt?: number;
   comments: ThreadComment[];
 }
@@ -131,6 +133,7 @@ export class AgentsContextService {
       .from('agent_actions')
       .select('persona_id')
       .eq('status', 'done')
+      .neq('agent', 'onboarding')
       .gte('created_at', since.toISOString())
       .limit(20000);
     const counts = new Map<string, number>();
@@ -222,6 +225,7 @@ Interests: ${member.interests.join(', ') || 'not given'}`,
       .from('agent_actions')
       .select('persona_id')
       .eq('status', 'done')
+      .neq('agent', 'onboarding')
       .gte('created_at', new Date(Date.now() - days * day).toISOString())
       .limit(50000);
     const counts = new Map<string, number>();
@@ -311,7 +315,7 @@ Interests: ${member.interests.join(', ') || 'not given'}`,
     if (type === 'topic') {
       const { data: t } = await this.admin
         .from('forum_topics')
-        .select('id, user_id, title, content, company_name, created_at, forum:forum_id(name)')
+        .select('id, user_id, title, content, company_name, created_at, forum_id, forum:forum_id(name)')
         .eq('id', id)
         .maybeSingle();
       if (!t) return null;
@@ -325,6 +329,7 @@ Interests: ${member.interests.join(', ') || 'not given'}`,
       return {
         type, id, authorId: t.user_id, title: t.title, content: t.content, createdAt: msOf(t.created_at),
         space: t.company_name ?? null,
+        forumId: t.forum_id ?? undefined,
         where: `forum "${t.forum?.name ?? 'forum'}"${t.company_name ? ` in the ${t.company_name} space` : ' (Global)'}`,
         comments: (c ?? []).map((x: any) => ({ id: x.id, userId: x.user_id, username: x.user_profile?.username ?? 'member', content: x.content, parentId: x.parent_comment_id, createdAt: msOf(x.created_at) })),
       };
@@ -409,6 +414,38 @@ Interests: ${member.interests.join(', ') || 'not given'}`,
       .in('target_id', targetIds)
       .eq('status', 'done');
     return new Set((data ?? []).map((r: any) => `${r.target_id}:${r.action}`));
+  }
+
+  // Forums each account has joined.
+  async memberships(userIds: string[]): Promise<Map<string, Set<string>>> {
+    const out = new Map<string, Set<string>>();
+    for (let i = 0; i < userIds.length; i += 200) {
+      const { data } = await this.admin
+        .from('forum_members')
+        .select('user_id, forum_id')
+        .in('user_id', userIds.slice(i, i + 200))
+        .limit(20000);
+      for (const r of data ?? []) {
+        if (!out.has(r.user_id)) out.set(r.user_id, new Set());
+        out.get(r.user_id)!.add(r.forum_id);
+      }
+    }
+    return out;
+  }
+
+  async isForumMember(userId: string, forumId: string): Promise<boolean> {
+    const { data } = await this.admin
+      .from('forum_members')
+      .select('id')
+      .eq('user_id', userId)
+      .eq('forum_id', forumId)
+      .maybeSingle();
+    return !!data;
+  }
+
+  // Drop the cached cast, so a newly onboarded account can act straight away.
+  forgetCast(): void {
+    this.cast = null;
   }
 
   isStudentsSpace(space: string | null): boolean {

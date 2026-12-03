@@ -21,7 +21,14 @@ const member = {
 describe('agents settings', () => {
   it('starts off, with modest quotas', () => {
     expect(AGENTS_DEFAULTS.enabled).toBe(false);
-    expect(AGENTS_DEFAULTS.quotas).toEqual({ topics: 30, nooks: 10, posts: 40, comments: 150, engagements: 500 });
+    expect(AGENTS_DEFAULTS.quotas).toEqual({ topics: 30, nooks: 10, posts: 40, comments: 150, engagements: 500, accounts: 12 });
+    expect(AGENTS_DEFAULTS.min_space_members).toBe(8);
+  });
+
+  it('checks the members-per-space floor', () => {
+    expect(checkAgentsSettings({ min_space_members: 10 }).min_space_members).toBe(10);
+    expect(() => checkAgentsSettings({ min_space_members: 51 })).toThrow();
+    expect(() => checkAgentsSettings({ min_space_members: 2.5 })).toThrow();
   });
 
   it('accepts valid changes and fills partial objects with defaults', () => {

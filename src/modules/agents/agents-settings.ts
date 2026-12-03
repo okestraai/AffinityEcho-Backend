@@ -3,7 +3,7 @@ import { getPool } from '../../database/pg-client';
 import logger from '../../common/utils/logger.util';
 
 // Beta activity agents. Off until an admin turns them on.
-export const AGENT_NAMES = ['forum', 'nook', 'feed', 'conversation', 'engagement'] as const;
+export const AGENT_NAMES = ['forum', 'nook', 'feed', 'conversation', 'engagement', 'onboarding'] as const;
 export type AgentName = (typeof AGENT_NAMES)[number];
 
 export interface AgentQuotas {
@@ -12,6 +12,8 @@ export interface AgentQuotas {
   posts: number;
   comments: number;
   engagements: number;
+  // New test accounts the onboarding agent may create per day.
+  accounts: number;
 }
 
 export interface AgentsSettings {
@@ -21,6 +23,8 @@ export interface AgentsSettings {
   quotas: AgentQuotas;
   // Most actions one test account takes in a day.
   max_per_persona: number;
+  // The onboarding agent adds accounts to any company space with fewer members than this.
+  min_space_members: number;
   llm: 'vllm' | 'together';
   // Non-seed accounts (internal testers) whose content agents may engage. Frozen at setup, so
   // anyone who signs up later is never engaged.
@@ -33,13 +37,15 @@ export const QUOTA_LIMITS: Record<keyof AgentQuotas, number> = {
   posts: 500,
   comments: 2000,
   engagements: 5000,
+  accounts: 50,
 };
 
 export const AGENTS_DEFAULTS: AgentsSettings = {
   enabled: false,
-  agents: { forum: true, nook: true, feed: true, conversation: true, engagement: true },
-  quotas: { topics: 30, nooks: 10, posts: 40, comments: 150, engagements: 500 },
+  agents: { forum: true, nook: true, feed: true, conversation: true, engagement: true, onboarding: true },
+  quotas: { topics: 30, nooks: 10, posts: 40, comments: 150, engagements: 500, accounts: 12 },
   max_per_persona: 12,
+  min_space_members: 8,
   llm: 'vllm',
   tester_user_ids: [],
 };
@@ -87,6 +93,11 @@ export function checkAgentsSettings(value: Record<string, unknown>): Partial<Age
         if (!wholeIn(v, 1, 100))
           throw new BadRequestException('Actions per account must be a whole number from 1 to 100');
         out.max_per_persona = v as number;
+        break;
+      case 'min_space_members':
+        if (!wholeIn(v, 0, 50))
+          throw new BadRequestException('Members per company space must be a whole number from 0 to 50');
+        out.min_space_members = v as number;
         break;
       case 'llm':
         if (v !== 'vllm' && v !== 'together')

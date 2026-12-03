@@ -26,6 +26,7 @@ export const QUOTA_OF: Record<AgentName, keyof AgentQuotas> = {
   feed: 'posts',
   conversation: 'comments',
   engagement: 'engagements',
+  onboarding: 'accounts',
 };
 
 // Activity through the day, by UTC hour (members are mostly in the US): quiet overnight,
@@ -33,7 +34,7 @@ export const QUOTA_OF: Record<AgentName, keyof AgentQuotas> = {
 export const HOUR_WEIGHTS = [5, 4, 3, 2, 1, 1, 1, 1, 1, 2, 3, 4, 5, 6, 7, 7, 7, 7, 8, 8, 8, 8, 7, 6];
 
 // A "Run now" or "Dry run" is a small sample, not a whole day.
-export const MANUAL_BATCH: AgentQuotas = { topics: 2, nooks: 1, posts: 2, comments: 5, engagements: 10 };
+export const MANUAL_BATCH: AgentQuotas = { topics: 2, nooks: 1, posts: 2, comments: 5, engagements: 10, accounts: 1 };
 
 // Share of a day's activity due by the end of the given UTC hour.
 export function dueShare(hour: number): number {
