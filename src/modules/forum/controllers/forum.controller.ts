@@ -363,7 +363,15 @@ export class ForumController {
   })
   async getForum(@Param('id') id: string, @CurrentUser() user: any) {
     await this.spaces.forumFor(user.userId, id, 'forum.view');
-    return this.forumService.findForumById(id);
+    const [forum, topics] = await Promise.all([
+      this.forumService.findForumById(id),
+      // The topic list applies hidden, blocked and region rules for this viewer.
+      this.topicService.findAllTopics(
+        { forumId: id, sortBy: 'recent', page: 1, limit: 100 },
+        user.userId,
+      ),
+    ]);
+    return { ...forum, forum_topics: topics.data };
   }
 
   @Put(':id')

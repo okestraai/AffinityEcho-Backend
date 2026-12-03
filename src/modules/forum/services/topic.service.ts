@@ -205,6 +205,11 @@ export class TopicService {
             .eq('id', forumId);
         },
       );
+      // The count function leaves last_activity alone, so a new topic sets it here.
+      await this.admin
+        .from('forums')
+        .update({ last_activity: currentTimestamp })
+        .eq('id', forumId);
 
       // Enqueue AI moderation (fire-and-forget — never blocks the user)
       this.moderationQueue

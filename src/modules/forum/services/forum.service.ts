@@ -259,27 +259,7 @@ export class ForumService {
     try {
       const { data: forum, error } = await this.admin
         .from('forums')
-        .select(
-          `
-          *,
-          forum_topics(
-            id,
-            title,
-            content,
-            label,
-            created_at,
-            views_count,
-            comments_count,
-            reaction_validated_count,
-            user_profile:user_id(
-              id,
-              username,
-              avatar,
-              is_company_verified
-            )
-          )
-        `,
-        )
+        .select('*')
         .eq('id', id)
         .single();
 
