@@ -7,7 +7,7 @@ import { AgentsContextService, CastMember, Thread, ThreadComment, ThreadType } f
 import { AgentsLlmClient } from './agents-llm.client';
 import { ApiActor, ApiActionError, Persona } from './api-actor';
 import { AgentsOnboardingService } from './agents-onboarding.service';
-import { AgentsSettings } from './agents-settings';
+import { AgentsSettings, skipsSpace } from './agents-settings';
 import {
   AGENTS_QUEUE,
   AgentJob,
@@ -298,7 +298,7 @@ Your first idea was too close to something already posted: "${dup.slice(0, 160)}
   private async forum(job: AgentJob, settings: AgentsSettings) {
     // Quietest forums first, among those the cast can post in, so every forum keeps moving.
     const [forums, activity, cast] = await Promise.all([this.context.forums(), this.context.forumActivity(), this.context.loadCast()]);
-    const reachable = forums.filter((f) => cast.some((m) => this.context.canSee(m, f.space)));
+    const reachable = forums.filter((f) => !skipsSpace(settings, f.space) && cast.some((m) => this.context.canSee(m, f.space)));
     let member: CastMember | null = null;
     let forum = null as (typeof forums)[number] | null;
     for (const candidate of rankForums(reachable, activity, this.rng).slice(0, 6)) {

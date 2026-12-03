@@ -27,6 +27,8 @@ export interface AgentsSettings {
   min_space_members: number;
   // The onboarding agent adds student accounts (at real US universities) until there are this many.
   min_students: number;
+  // Company spaces the agents leave alone (the beta is US-based): no accounts, joins or topics there.
+  skip_spaces: string[];
   llm: 'vllm' | 'together';
   // Non-seed accounts (internal testers) whose content agents may engage. Frozen at setup, so
   // anyone who signs up later is never engaged.
@@ -49,6 +51,7 @@ export const AGENTS_DEFAULTS: AgentsSettings = {
   max_per_persona: 12,
   min_space_members: 8,
   min_students: 100,
+  skip_spaces: ['Memorial University of Newfoundland', 'Staples Canada'],
   llm: 'vllm',
   tester_user_ids: [],
 };
@@ -112,6 +115,12 @@ export function checkAgentsSettings(value: Record<string, unknown>): Partial<Age
           throw new BadRequestException('llm must be vllm or together');
         out.llm = v;
         break;
+      case 'skip_spaces':
+        if (!Array.isArray(v) || v.some((s) => typeof s !== 'string' || s.length > 120))
+          throw new BadRequestException('skip_spaces must be a list of space names');
+        // Blank lines from the admin box are dropped, not refused.
+        out.skip_spaces = [...new Set((v as string[]).map((s) => s.trim()).filter(Boolean))];
+        break;
       case 'tester_user_ids':
         if (!Array.isArray(v) || v.some((id) => typeof id !== 'string' || !UUID.test(id)))
           throw new BadRequestException('tester_user_ids must be a list of user ids');
@@ -122,6 +131,11 @@ export function checkAgentsSettings(value: Record<string, unknown>): Partial<Age
     }
   }
   return out;
+}
+
+// Whether the agents leave this space alone.
+export function skipsSpace(settings: Pick<AgentsSettings, 'skip_spaces'>, space: string | null): boolean {
+  return !!space && (settings.skip_spaces ?? []).some((s) => s.toLowerCase() === space.toLowerCase());
 }
 
 function settle(saved: unknown): AgentsSettings {

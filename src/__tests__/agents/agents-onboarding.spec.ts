@@ -22,19 +22,19 @@ const FORUMS = [
   forum('g1', null),
   forum('s1', 'Students'),
   ...['a', 'b', 'c', 'd', 'e', 'f'].map((x) => forum(`goog-${x}`, 'Google')),
-  ...['a', 'b', 'c', 'd', 'e', 'f'].map((x) => forum(`stap-${x}`, 'Staples Canada')),
+  ...['a', 'b', 'c', 'd', 'e', 'f'].map((x) => forum(`targ-${x}`, 'Target')),
   forum('oth-a', 'Others'),
 ];
 
 describe('onboarding helpers', () => {
   it('lists company spaces, Others included, Students left to its own path', () => {
-    expect(companySpaces(FORUMS as any).sort()).toEqual(['Google', 'Others', 'Staples Canada']);
+    expect(companySpaces(FORUMS as any).sort()).toEqual(['Google', 'Others', 'Target']);
   });
 
   it('finds the spaces short of members, emptiest first', () => {
     const cast = [member('a', ['Google']), member('b', ['Google']), member('c', ['Others'])] as any;
-    expect(spacesShort(['Google', 'Staples Canada', 'Others'], cast, 2)).toEqual([
-      { space: 'Staples Canada', members: 0 },
+    expect(spacesShort(['Google', 'Target', 'Others'], cast, 2)).toEqual([
+      { space: 'Target', members: 0 },
       { space: 'Others', members: 1 },
     ]);
     expect(spacesShort(['Google'], cast, 0)).toEqual([]);
@@ -100,14 +100,14 @@ describe('AgentsOnboardingService', () => {
   it('plans a member for the emptiest space in a dry run, without writing anything', async () => {
     await build().run(job({ dryRun: true }), { ...AGENTS_DEFAULTS, min_space_members: 2 }, log);
     const created = logs.find((l) => l.action === 'create_account');
-    expect(created).toMatchObject({ status: 'dry_run', preview: expect.stringContaining('joins Staples Canada') });
-    expect(companies.resolve).toHaveBeenCalledWith('Staples Canada');
+    expect(created).toMatchObject({ status: 'dry_run', preview: expect.stringContaining('joins Target') });
+    expect(companies.resolve).toHaveBeenCalledWith('Target');
     expect(api.call).not.toHaveBeenCalled();
     expect(logs.filter((l) => l.action === 'join_forum').every((l) => l.status === 'dry_run')).toBe(true);
   });
 
   it('never puts a member in a space their company would not land in', async () => {
-    context.loadCast.mockResolvedValue([member('a', ['Google']), member('s', ['Staples Canada'])]);
+    context.loadCast.mockResolvedValue([member('a', ['Google']), member('s', ['Target'])]);
     llm.json.mockResolvedValue({ first_name: 'Sam', last_name: 'Lee', handle: 'saml', company: 'Google' });
     await build().run(job({ dryRun: true }), { ...AGENTS_DEFAULTS, min_space_members: 1 }, log);
     expect(logs.find((l) => l.action === 'create_account')).toMatchObject({ status: 'skipped' });
@@ -115,7 +115,7 @@ describe('AgentsOnboardingService', () => {
 
   it('makes students at a real US university, with no company', async () => {
     (getPool as jest.Mock).mockReturnValue({ query: jest.fn().mockResolvedValue({ rows: [] }) });
-    context.loadCast.mockResolvedValue([member('a', ['Google']), member('s', ['Staples Canada']), member('o', ['Others'])]);
+    context.loadCast.mockResolvedValue([member('a', ['Google']), member('s', ['Target']), member('o', ['Others'])]);
     llm.json.mockResolvedValue({ first_name: 'Ana', last_name: 'Diaz', handle: 'anad', job_title: 'Junior studying biology' });
     await build().run(job({ dryRun: true }), { ...AGENTS_DEFAULTS, min_space_members: 1, min_students: 10 }, log);
     const created = logs.find((l) => l.action === 'create_account');
@@ -125,17 +125,26 @@ describe('AgentsOnboardingService', () => {
     expect(companies.resolve).not.toHaveBeenCalled();
   });
 
-  it('makes Memorial University members staff, never students', async () => {
-    context.forums.mockResolvedValue([...FORUMS, forum('mun-a', 'Memorial University of Newfoundland')]);
-    context.loadCast.mockResolvedValue([member('a', ['Google']), member('s', ['Staples Canada']), member('o', ['Others'])]);
+  it('makes members of a university space staff, never students', async () => {
+    context.forums.mockResolvedValue([...FORUMS, forum('how-a', 'Howard University')]);
+    context.loadCast.mockResolvedValue([member('a', ['Google']), member('s', ['Target']), member('o', ['Others'])]);
     await build().run(job({ dryRun: true }), { ...AGENTS_DEFAULTS, min_space_members: 1, min_students: 0 }, log);
     const prompt = llm.json.mock.calls[0][1];
-    expect(prompt).toContain('works at Memorial University of Newfoundland as staff, faculty or a researcher (not a student)');
-    expect(logs.find((l) => l.action === 'create_account').preview).toContain('joins Memorial University of Newfoundland');
+    expect(prompt).toContain('works at Howard University as staff, faculty or a researcher (not a student)');
+    expect(logs.find((l) => l.action === 'create_account').preview).toContain('joins Howard University');
+  });
+
+  it('leaves non-US spaces alone: no accounts and no joins there', async () => {
+    context.forums.mockResolvedValue([...FORUMS, forum('mun-a', 'Memorial University of Newfoundland'), forum('stc-a', 'Staples Canada')]);
+    context.loadCast.mockResolvedValue([member('a', ['Google']), member('t', ['Target']), member('o', ['Others']), member('m', ['Staples Canada'])]);
+    await build().run(job(), { ...AGENTS_DEFAULTS, min_space_members: 1, min_students: 0 }, log);
+    expect(llm.json).not.toHaveBeenCalled();
+    expect(api.call.mock.calls.some((c: any[]) => /mun-a|stc-a/.test(c[2]))).toBe(false);
+    expect(AGENTS_DEFAULTS.skip_spaces).toEqual(['Memorial University of Newfoundland', 'Staples Canada']);
   });
 
   it('adds no one when every space has enough members', async () => {
-    context.loadCast.mockResolvedValue([member('a', ['Google']), member('s', ['Staples Canada']), member('o', ['Others'])]);
+    context.loadCast.mockResolvedValue([member('a', ['Google']), member('s', ['Target']), member('o', ['Others'])]);
     await build().run(job(), { ...AGENTS_DEFAULTS, min_space_members: 1, min_students: 0 }, log);
     expect(llm.json).not.toHaveBeenCalled();
     expect(logs.some((l) => l.action === 'create_account')).toBe(false);

@@ -7,7 +7,7 @@ import { OTHERS_SPACE, STUDENTS_SPACE } from '../spaces/spaces.constants';
 import { AgentsContextService, CastMember, ForumInfo } from './agents-context.service';
 import { AgentsLlmClient } from './agents-llm.client';
 import { ApiActor, Persona } from './api-actor';
-import { AgentsSettings } from './agents-settings';
+import { AgentsSettings, skipsSpace } from './agents-settings';
 import { AgentJob } from './agents.constants';
 
 type Log = (
@@ -23,10 +23,11 @@ const JOINERS_PER_JOB = 6;
 const pick = <T>(items: T[], rng: () => number): T => items[Math.floor(rng() * items.length)];
 
 // Company spaces (each with its own forums), Others included; Students has its own sign-up path.
-export function companySpaces(forums: ForumInfo[]): string[] {
+export function companySpaces(forums: ForumInfo[], skip: string[] = []): string[] {
   const names = new Map<string, string>();
   for (const f of forums) {
     if (!f.space || f.space.toLowerCase() === STUDENTS_SPACE.toLowerCase()) continue;
+    if (skipsSpace({ skip_spaces: skip }, f.space)) continue;
     names.set(f.space.toLowerCase(), f.space);
   }
   return [...names.values()];
@@ -117,9 +118,10 @@ export class AgentsOnboardingService {
 
   async run(job: AgentJob, settings: AgentsSettings, log: Log): Promise<void> {
     const forums = await this.context.forums();
-    const space = nextSpace(companySpaces(forums), await this.context.loadCast(), settings.min_space_members, settings.min_students);
-    if (space) await this.addMember(job, settings, space, forums, log);
-    await this.joinRound(job, forums, log);
+    const usable = forums.filter((f) => !skipsSpace(settings, f.space));
+    const space = nextSpace(companySpaces(usable), await this.context.loadCast(), settings.min_space_members, settings.min_students);
+    if (space) await this.addMember(job, settings, space, usable, log);
+    await this.joinRound(job, usable, log);
   }
 
   // A new member for a space: an identity written by the model, the space's company set the same
