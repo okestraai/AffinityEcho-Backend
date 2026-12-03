@@ -25,6 +25,8 @@ export interface AgentsSettings {
   max_per_persona: number;
   // The onboarding agent adds accounts to any company space with fewer members than this.
   min_space_members: number;
+  // The onboarding agent adds student accounts (at real US universities) until there are this many.
+  min_students: number;
   llm: 'vllm' | 'together';
   // Non-seed accounts (internal testers) whose content agents may engage. Frozen at setup, so
   // anyone who signs up later is never engaged.
@@ -46,6 +48,7 @@ export const AGENTS_DEFAULTS: AgentsSettings = {
   quotas: { topics: 30, nooks: 10, posts: 40, comments: 150, engagements: 500, accounts: 12 },
   max_per_persona: 12,
   min_space_members: 8,
+  min_students: 100,
   llm: 'vllm',
   tester_user_ids: [],
 };
@@ -98,6 +101,11 @@ export function checkAgentsSettings(value: Record<string, unknown>): Partial<Age
         if (!wholeIn(v, 0, 50))
           throw new BadRequestException('Members per company space must be a whole number from 0 to 50');
         out.min_space_members = v as number;
+        break;
+      case 'min_students':
+        if (!wholeIn(v, 0, 1000))
+          throw new BadRequestException('Student members must be a whole number from 0 to 1000');
+        out.min_students = v as number;
         break;
       case 'llm':
         if (v !== 'vllm' && v !== 'together')

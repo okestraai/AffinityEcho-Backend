@@ -54,6 +54,48 @@ export function joinTarget(memberId: string, available: number): number {
 
 const isSchool = (space: string) => /universit|college|school|institute/i.test(space);
 
+// Real US universities and colleges new student accounts attend: public and private, large and
+// small, HBCUs and community colleges, across the country. Never invented names.
+export const US_UNIVERSITIES = [
+  'Arizona State University', 'University of Michigan', 'Georgia State University', 'University of Texas at Austin',
+  'Ohio State University', 'Howard University', 'University of California, Berkeley', 'New York University',
+  'University of Florida', 'Rutgers University', 'Spelman College', 'Purdue University',
+  'University of Washington', 'Morehouse College', 'Texas A&M University', 'Miami Dade College',
+  'Columbia University', 'University of Illinois Urbana-Champaign', 'Penn State University', 'Santa Monica College',
+  'University of California, Los Angeles', 'University of Southern California', 'Stanford University', 'San Diego State University',
+  'University of North Carolina at Chapel Hill', 'North Carolina A&T State University', 'Duke University', 'Georgia Institute of Technology',
+  'Emory University', 'Florida State University', 'Florida A&M University', 'University of Central Florida',
+  'Boston University', 'Northeastern University', 'Massachusetts Institute of Technology', 'Harvard University',
+  'University of Pennsylvania', 'Temple University', 'Johns Hopkins University', 'University of Maryland, College Park',
+  'Morgan State University', 'Virginia Tech', 'University of Virginia', 'Hampton University',
+  'Northwestern University', 'University of Chicago', 'DePaul University', 'University of Wisconsin-Madison',
+  'University of Minnesota', 'Michigan State University', 'Wayne State University', 'Indiana University Bloomington',
+  'University of Houston', 'Rice University', 'Prairie View A&M University', 'University of North Texas',
+  'University of Colorado Boulder', 'University of Utah', 'Portland State University', 'University of Oregon',
+  'Xavier University of Louisiana', 'Tulane University', 'Louisiana State University', 'University of Alabama',
+  'Tuskegee University', 'Vanderbilt University', 'Tennessee State University', 'University of Kentucky',
+  'Clark Atlanta University', 'CUNY Hunter College', 'Borough of Manhattan Community College', 'Houston Community College',
+  'Austin Community College', 'Pasadena City College', 'University of Nevada, Las Vegas', 'University of Arizona',
+];
+
+// The university with the fewest test students so far (ties broken at random), so students spread out.
+export function leastUsedSchool(counts: Map<string, number>, rng: () => number = Math.random): string {
+  const n = (s: string) => counts.get(s.toLowerCase()) ?? 0;
+  const fewest = Math.min(...US_UNIVERSITIES.map(n));
+  const pool = US_UNIVERSITIES.filter((s) => n(s) === fewest);
+  return pool[Math.floor(rng() * pool.length)];
+}
+
+// Which space gets the next new member: the one furthest below its target, company spaces first
+// on a tie. Students count against their own target.
+export function nextSpace(spaces: string[], cast: CastMember[], floor: number, studentTarget: number): string | null {
+  const options = spacesShort(spaces, cast, floor).map((s) => ({ space: s.space, ratio: floor ? s.members / floor : 1, rank: 0 }));
+  const students = cast.filter((m) => m.isStudent).length;
+  if (students < studentTarget) options.push({ space: STUDENTS_SPACE, ratio: students / studentTarget, rank: 1 });
+  options.sort((a, b) => a.ratio - b.ratio || a.rank - b.rank);
+  return options[0]?.space ?? null;
+}
+
 // 6. Onboarding agent: gives every company space enough test members, and has members join their
 // space's forums over time, as people do after signing up, so they can post and take part there.
 @Injectable()
@@ -75,8 +117,8 @@ export class AgentsOnboardingService {
 
   async run(job: AgentJob, settings: AgentsSettings, log: Log): Promise<void> {
     const forums = await this.context.forums();
-    const short = spacesShort(companySpaces(forums), await this.context.loadCast(), settings.min_space_members);
-    if (short.length) await this.addMember(job, settings, short[0].space, forums, log);
+    const space = nextSpace(companySpaces(forums), await this.context.loadCast(), settings.min_space_members, settings.min_students);
+    if (space) await this.addMember(job, settings, space, forums, log);
     await this.joinRound(job, forums, log);
   }
 
@@ -84,32 +126,43 @@ export class AgentsOnboardingService {
   // way sign-up sets it, then a first look around their space's forums.
   private async addMember(job: AgentJob, settings: AgentsSettings, space: string, forums: ForumInfo[], log: Log) {
     const others = space.toLowerCase() === OTHERS_SPACE.toLowerCase();
-    const school = isSchool(space);
+    const student = space.toLowerCase() === STUDENTS_SPACE.toLowerCase();
+    // A university's own space (e.g. Memorial University) is its staff's workplace; students sign
+    // up through the Students space instead.
+    const campusStaff = !student && isSchool(space);
+    const schoolName = student ? leastUsedSchool(await this.schoolCounts(), this.rng) : null;
+    const who = student
+      ? `is a student at ${schoolName} (pick a realistic major and year; some also work part-time)`
+      : others
+        ? 'works at a small or local US business (invent its name; not a well-known brand)'
+        : campusStaff
+          ? `works at ${space} as staff, faculty or a researcher (not a student)`
+          : `works at ${space}`;
     const out = await this.llm.json<any>(
       'You invent realistic, diverse but fictional members of an anonymous US peer-support community. Reply with JSON only.',
-      `Create one fictional person who ${
-        others
-          ? 'works at a small or local US business (invent its name; not a well-known brand)'
-          : school
-            ? `studies or works at ${space}`
-            : `works at ${space}`
-      }. Vary age, background and life stage.
-JSON: {"first_name": "...", "last_name": "...", "handle": "lowercase letters only, 4-10 chars", "bio": "1-2 sentences in first person", "job_title": "..."${
-        school ? ', "is_student": true or false' : ''
-      }${others ? ', "company": "the invented business name"' : ''}, "location": "US city, state", "skills": ["3 short skills"]}`,
+      `Create one fictional person who ${who}. Vary age, background and life stage.
+JSON: {"first_name": "...", "last_name": "...", "handle": "lowercase letters only, 4-10 chars", "bio": "1-2 sentences in first person", "job_title": "${
+        student ? 'e.g. Nursing student, or Junior studying economics' : '...'
+      }"${others ? ', "company": "the invented business name"' : ''}, "location": "US city, state", "skills": ["3 short skills"]}`,
       { prefer: settings.llm, maxTokens: 600, temperature: 1 },
     );
     const companyName = others ? String(out?.company ?? '').trim() : space;
     if (!out?.first_name || !out?.handle || (others && !companyName)) throw new Error('The model returned an incomplete member');
 
-    const resolved = await this.companies.resolve(companyName);
-    // A listed company must land in its own space, and an invented one in Others.
-    const landsIn = resolved.columns.company_type === 'other' ? OTHERS_SPACE : resolved.name;
-    if (landsIn.toLowerCase() !== space.toLowerCase()) {
-      return log(job, null, 'create_account', { status: 'skipped', error: `"${companyName}" would not land in ${space}` });
+    // Students sign up with a school and no company; everyone else's company is set as sign-up sets it.
+    let companyColumns: Record<string, unknown> = { company_encrypted: null, company_type: null, company_key: null };
+    let label = `Students (${schoolName})`;
+    if (!student) {
+      const resolved = await this.companies.resolve(companyName);
+      // A listed company must land in its own space, and an invented one in Others.
+      const landsIn = resolved.columns.company_type === 'other' ? OTHERS_SPACE : resolved.name;
+      if (landsIn.toLowerCase() !== space.toLowerCase()) {
+        return log(job, null, 'create_account', { status: 'skipped', error: `"${companyName}" would not land in ${space}` });
+      }
+      companyColumns = resolved.columns;
+      label = others ? `Others (${resolved.name})` : space;
     }
-    const student = school && out?.is_student === true;
-    const preview = `${out.handle} (${String(out.job_title ?? '').slice(0, 60)}) joins ${space}${others ? ` from ${resolved.name}` : ''}${student ? ', student' : ''}`;
+    const preview = `${out.handle} (${String(out.job_title ?? '').slice(0, 60)}) joins ${label}`;
     if (job.dryRun) return log(job, null, 'create_account', { status: 'dry_run', preview });
 
     const client = await getPool().connect();
@@ -154,7 +207,7 @@ JSON: {"first_name": "...", "last_name": "...", "handle": "lowercase letters onl
         skills: Array.isArray(out.skills) ? out.skills.slice(0, 5).map(String) : template.skills,
         first_name_encrypted: this.encryption.encrypt(String(out.first_name)),
         last_name_encrypted: this.encryption.encrypt(String(out.last_name ?? '')),
-        ...resolved.columns,
+        ...companyColumns,
         company_alumni_encrypted: null,
         is_company_verified: false,
         company_verified_at: null,
@@ -164,7 +217,8 @@ JSON: {"first_name": "...", "last_name": "...", "handle": "lowercase letters onl
         apple_id: null,
         password_hash: null,
         is_student: student,
-        school_encrypted: student ? this.encryption.encrypt(space) : null,
+        school_encrypted: student ? this.encryption.encrypt(schoolName!) : null,
+        show_school: student ? this.rng() < 0.5 : false,
         expected_grad_year: student ? new Date().getFullYear() + 1 + Math.floor(this.rng() * 3) : null,
         email_notifications: false,
         country_code: 'US',
@@ -191,11 +245,29 @@ JSON: {"first_name": "...", "last_name": "...", "handle": "lowercase letters onl
     this.context.forgetCast();
     await log(job, persona, 'create_account', { status: 'done', createdType: 'user', createdId: persona.id, preview });
     // A first look around: a couple of their space's forums straight away, the rest on later visits.
-    const mine = forums.filter((f) => f.space && (f.space.toLowerCase() === space.toLowerCase() || (student && f.space.toLowerCase() === STUDENTS_SPACE.toLowerCase())));
+    const mine = forums.filter((f) => f.space && f.space.toLowerCase() === space.toLowerCase());
     for (const forum of [...mine].sort(() => this.rng() - 0.5).slice(0, 2)) {
       await this.pause(5000 + Math.floor(this.rng() * 25000));
       await this.join(job, persona, forum, log);
     }
+  }
+
+  // How many test students each university already has.
+  private async schoolCounts(): Promise<Map<string, number>> {
+    const { rows } = await getPool().query(
+      `SELECT school_encrypted FROM user_profiles
+        WHERE email LIKE '%+seed%' AND is_student AND NOT is_deleted AND school_encrypted IS NOT NULL`,
+    );
+    const counts = new Map<string, number>();
+    for (const r of rows) {
+      try {
+        const name = this.encryption.decrypt(r.school_encrypted).toLowerCase();
+        counts.set(name, (counts.get(name) ?? 0) + 1);
+      } catch {
+        /* unreadable: ignore */
+      }
+    }
+    return counts;
   }
 
   // Members who haven't yet joined as many of their space's forums as they will, fewest first, each

@@ -1,11 +1,17 @@
 // Onboarding agent: fills company spaces with members and has members join their own space's forums.
 import {
   AgentsOnboardingService,
+  US_UNIVERSITIES,
   companySpaces,
   joinTarget,
+  leastUsedSchool,
+  nextSpace,
   spacesShort,
 } from '../../modules/agents/agents-onboarding.service';
 import { AGENTS_DEFAULTS } from '../../modules/agents/agents-settings';
+import { getPool } from '../../database/pg-client';
+
+jest.mock('../../database/pg-client', () => ({ getPool: jest.fn() }));
 
 const forum = (id: string, space: string | null, name = id) => ({ id, name, description: '', rules: [], space, isOtherTopics: false });
 const member = (id: string, spaces: string[]) => ({
@@ -32,6 +38,22 @@ describe('onboarding helpers', () => {
       { space: 'Others', members: 1 },
     ]);
     expect(spacesShort(['Google'], cast, 0)).toEqual([]);
+  });
+
+  it('picks the space furthest below its target, students against their own target', () => {
+    const cast = [member('a', ['Google']), member('b', ['Google']), member('s', ['Students'])] as any;
+    expect(nextSpace(['Google', 'Others'], cast, 2, 100)).toBe('Others');
+    expect(nextSpace(['Google'], cast, 2, 100)).toBe('Students');
+    expect(nextSpace(['Google'], cast, 2, 1)).toBeNull();
+  });
+
+  it('spreads students across real US universities, emptiest first', () => {
+    expect(new Set(US_UNIVERSITIES).size).toBe(US_UNIVERSITIES.length);
+    expect(US_UNIVERSITIES.length).toBeGreaterThanOrEqual(60);
+    expect(US_UNIVERSITIES.some((u) => /memorial/i.test(u))).toBe(false);
+    const counts = new Map(US_UNIVERSITIES.map((u) => [u.toLowerCase(), 2]));
+    counts.set('howard university', 1);
+    expect(leastUsedSchool(counts)).toBe('Howard University');
   });
 
   it('has each member join 3 to all of their forums, the same number every time', () => {
@@ -91,15 +113,36 @@ describe('AgentsOnboardingService', () => {
     expect(logs.find((l) => l.action === 'create_account')).toMatchObject({ status: 'skipped' });
   });
 
+  it('makes students at a real US university, with no company', async () => {
+    (getPool as jest.Mock).mockReturnValue({ query: jest.fn().mockResolvedValue({ rows: [] }) });
+    context.loadCast.mockResolvedValue([member('a', ['Google']), member('s', ['Staples Canada']), member('o', ['Others'])]);
+    llm.json.mockResolvedValue({ first_name: 'Ana', last_name: 'Diaz', handle: 'anad', job_title: 'Junior studying biology' });
+    await build().run(job({ dryRun: true }), { ...AGENTS_DEFAULTS, min_space_members: 1, min_students: 10 }, log);
+    const created = logs.find((l) => l.action === 'create_account');
+    const school = created.preview.match(/Students \((.+)\)$/)[1];
+    expect(US_UNIVERSITIES).toContain(school);
+    expect(llm.json.mock.calls[0][1]).toContain(`is a student at ${school}`);
+    expect(companies.resolve).not.toHaveBeenCalled();
+  });
+
+  it('makes Memorial University members staff, never students', async () => {
+    context.forums.mockResolvedValue([...FORUMS, forum('mun-a', 'Memorial University of Newfoundland')]);
+    context.loadCast.mockResolvedValue([member('a', ['Google']), member('s', ['Staples Canada']), member('o', ['Others'])]);
+    await build().run(job({ dryRun: true }), { ...AGENTS_DEFAULTS, min_space_members: 1, min_students: 0 }, log);
+    const prompt = llm.json.mock.calls[0][1];
+    expect(prompt).toContain('works at Memorial University of Newfoundland as staff, faculty or a researcher (not a student)');
+    expect(logs.find((l) => l.action === 'create_account').preview).toContain('joins Memorial University of Newfoundland');
+  });
+
   it('adds no one when every space has enough members', async () => {
     context.loadCast.mockResolvedValue([member('a', ['Google']), member('s', ['Staples Canada']), member('o', ['Others'])]);
-    await build().run(job(), { ...AGENTS_DEFAULTS, min_space_members: 1 }, log);
+    await build().run(job(), { ...AGENTS_DEFAULTS, min_space_members: 1, min_students: 0 }, log);
     expect(llm.json).not.toHaveBeenCalled();
     expect(logs.some((l) => l.action === 'create_account')).toBe(false);
   });
 
   it('has members join only forums in their own spaces, through the API, one or two at a time', async () => {
-    await build().run(job(), { ...AGENTS_DEFAULTS, min_space_members: 0 }, log);
+    await build().run(job(), { ...AGENTS_DEFAULTS, min_space_members: 0, min_students: 0 }, log);
     const joins = api.call.mock.calls;
     expect(joins.length).toBeGreaterThan(0);
     for (const [who, method, path] of joins) {
