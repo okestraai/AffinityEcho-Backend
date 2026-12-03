@@ -57,6 +57,7 @@ describe('AgentsWorkersService', () => {
       loadCast: jest.fn().mockResolvedValue([member('a'), member('b'), member('c')]),
       actionsToday: jest.fn().mockResolvedValue(new Map()),
       actionsRecent: jest.fn().mockResolvedValue(new Map()),
+      actionsTodayFor: jest.fn().mockResolvedValue(0),
       forumActivity: jest.fn().mockResolvedValue(new Map()),
       recentCreations: jest.fn().mockResolvedValue([]),
       canSee: jest.fn(() => true),
@@ -244,6 +245,25 @@ describe('AgentsWorkersService', () => {
     await svc.run(items.find((c: any[]) => c[1].engage.item.kind === 'post')[1], AGENTS_DEFAULTS);
     expect(api.call.mock.calls.map((c: any[]) => c[2])).toEqual(['/feeds/posts/p1', '/feeds/post/p1/like', '/feeds/post/p1/react']);
     expect(pause).toHaveBeenCalledTimes(2);
+  });
+
+  it('stops an account at its daily limit, even partway through one item', async () => {
+    const act = { memberId: 'a', item: { kind: 'post', id: 'p1', authorId: 'x', text: 'A win' }, reaction: 'inspired', like: true, bookmark: true, follow: false, join: false };
+    // 10 done before this item; the limit is 12, so only two of its actions may happen.
+    let done = 10;
+    context.actionsTodayFor.mockImplementation(async () => done);
+    api.call.mockImplementation(async () => {
+      done += 1;
+      return {};
+    });
+    await build().run(job('engagement', { engage: act }), { ...AGENTS_DEFAULTS, max_per_persona: 12 });
+    expect(api.call).toHaveBeenCalledTimes(2);
+    expect(inserts.at(-1)).toMatchObject({ status: 'skipped', error: expect.stringContaining('Daily limit of 12 reached') });
+
+    api.call.mockClear();
+    done = 12;
+    await build().run(job('engagement', { engage: act }), { ...AGENTS_DEFAULTS, max_per_persona: 12 });
+    expect(api.call).not.toHaveBeenCalled();
   });
 });
 

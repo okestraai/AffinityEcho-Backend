@@ -219,6 +219,20 @@ Interests: ${member.interests.join(', ') || 'not given'}`,
     return (data ?? []).map((p: any) => String(p.content).slice(0, 120));
   }
 
+  // One account's done actions today (UTC), counted the same way as actionsToday.
+  async actionsTodayFor(personaId: string): Promise<number> {
+    const since = new Date();
+    since.setUTCHours(0, 0, 0, 0);
+    const { count } = await this.admin
+      .from('agent_actions')
+      .select('id', { count: 'exact', head: true })
+      .eq('persona_id', personaId)
+      .eq('status', 'done')
+      .neq('agent', 'onboarding')
+      .gte('created_at', since.toISOString());
+    return count ?? 0;
+  }
+
   // Done actions per account over the last `days` days, so work spreads across the cast.
   async actionsRecent(days = 7): Promise<Map<string, number>> {
     const { data } = await this.admin

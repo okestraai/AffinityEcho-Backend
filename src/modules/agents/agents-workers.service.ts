@@ -240,7 +240,7 @@ export class AgentsWorkersService {
         if (!this.onboarding) throw new Error('Onboarding agent is not available');
         return this.onboarding.run(job, settings, this.log.bind(this));
       case 'engagement':
-        return job.engage ? this.engageItem(job) : this.engagement(job, settings);
+        return job.engage ? this.engageItem(job, settings) : this.engagement(job, settings);
     }
   }
 
@@ -550,7 +550,7 @@ Your first idea was too close to something already posted: "${dup.slice(0, 160)}
   }
 
   // One item: view first, then react, like, bookmark or follow a few seconds apart.
-  private async engageItem(job: AgentJob) {
+  private async engageItem(job: AgentJob, settings: AgentsSettings) {
     const act = job.engage!;
     const member = (await this.context.loadCast()).find((m) => m.id === act.memberId);
     if (!member || act.item.authorId === member.id) {
@@ -563,6 +563,16 @@ Your first idea was too close to something already posted: "${dup.slice(0, 160)}
       const a = acts[i];
       if (i) await this.pause((3 + 17 * this.rng()) * 1000);
       const targetId = a.action === 'follow' ? act.item.authorId : act.item.id;
+      // The daily cap is checked before every action, not just when the items were chosen: one
+      // decision becomes several actions (view, react, like...) carried out later.
+      if ((await this.context.actionsTodayFor(member.id)) >= settings.max_per_persona) {
+        return this.log(job, member, 'engage', {
+          status: 'skipped',
+          targetType: act.item.kind,
+          targetId: act.item.id,
+          error: `Daily limit of ${settings.max_per_persona} reached; ${acts.length - i} action(s) not taken`,
+        });
+      }
       try {
         await this.api.call(member, a.method, a.path, a.body);
         await this.log(job, member, a.action, { status: 'done', targetType: act.item.kind, targetId, preview: a.action === 'react' ? act.reaction : null });
