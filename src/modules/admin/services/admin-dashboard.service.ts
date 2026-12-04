@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { supabaseAdmin } from '../../../database/supabase.client';
 import logger from '../../../common/utils/logger.util';
+import { isAgentAccount } from '../../../common/utils/agent-account';
 
 @Injectable()
 export class AdminDashboardService {
@@ -35,7 +36,7 @@ export class AdminDashboardService {
         this.admin
           .from('user_profiles')
           .select(
-            'id, is_suspended, is_deactivated, is_deleted, created_at, last_active_at',
+            'id, email, is_suspended, is_deactivated, is_deleted, created_at, last_active_at',
           ),
         this.admin
           .from('harassment_reports')
@@ -95,12 +96,20 @@ export class AdminDashboardService {
       const allForums: any[] = forumsResult.data || [];
       const weekAgoDate = new Date(weekAgo);
 
-      const activeToday = allUsers.filter(
-        (u) =>
-          u.last_active_at &&
-          new Date(u.last_active_at) >=
-            new Date(new Date().setHours(0, 0, 0, 0)),
-      ).length;
+      const isActiveToday = (u: any) =>
+        !!u.last_active_at &&
+        new Date(u.last_active_at) >= new Date(new Date().setHours(0, 0, 0, 0));
+      const activeToday = allUsers.filter(isActiveToday).length;
+      // People and AI-operated accounts, counted apart so neither hides the other.
+      const tally = (group: any[]) => ({
+        total: group.length,
+        active_today: group.filter(isActiveToday).length,
+        new_this_week: group.filter(
+          (u) => new Date(u.created_at) >= weekAgoDate,
+        ).length,
+      });
+      const aiUsers = allUsers.filter((u) => isAgentAccount(u.email));
+      const realUsers = allUsers.filter((u) => !isAgentAccount(u.email));
 
       return {
         success: true,
@@ -116,6 +125,8 @@ export class AdminDashboardService {
               (u) => u.is_deactivated && !u.is_deleted,
             ).length,
             deleted: allUsers.filter((u) => u.is_deleted).length,
+            real: tally(realUsers),
+            ai: tally(aiUsers),
           },
           reports: {
             total: allReports.length,
