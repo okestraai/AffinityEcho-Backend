@@ -46,6 +46,11 @@ export type DigestOutcome = 'sent' | 'skipped' | 'already_sent' | 'failed';
 
 // What each digest holds at most, and how fresh things must be.
 export const DIGEST_LIMITS = { topics: 3, posts: 3, nooks: 2, activity: 5 };
+// The same store pages the web app's Get-the-app badges open.
+export const STORE_LINKS = {
+  ios: 'https://apps.apple.com/app/id6762884859',
+  android: 'https://play.google.com/store/apps/details?id=com.okestra.affinityecho',
+};
 const NOOK_MIN_OPEN_MS = 3 * 60 * 60 * 1000;
 const REPEAT_WINDOW_DAYS = 7;
 const MIN_ITEMS = 2;
@@ -304,6 +309,9 @@ export class DigestService {
         ...content,
         appUrl: this.link('/dashboard', period),
         notificationsUrl: this.link('/dashboard/notifications', period),
+        appStoreUrl: STORE_LINKS.ios,
+        playStoreUrl: STORE_LINKS.android,
+        badgeBaseUrl: this.appUrl,
         settingsUrl: this.link('/dashboard/profile', period).replace('?', '?tab=settings&'),
         unsubscribeUrl: this.unsubscribeUrl(user.id),
       });

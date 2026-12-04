@@ -153,6 +153,9 @@ describe('DigestService.send', () => {
     expect(subject).toBe('"Topic t1" + 1 more conversation today');
     expect(data.unsubscribeUrl).toMatch(/^https:\/\/api\.test\/api\/v1\/email\/unsubscribe\?token=/);
     expect(data.settingsUrl).toContain('/dashboard/profile?tab=settings&utm_source=digest');
+    expect(data.appStoreUrl).toBe('https://apps.apple.com/app/id6762884859');
+    expect(data.playStoreUrl).toBe('https://play.google.com/store/apps/details?id=com.okestra.affinityecho');
+    expect(data.badgeBaseUrl).toBe('https://app.test');
     const finish = queries.find((q) => q.sql.includes('UPDATE email_digests'))!;
     expect(finish.params[2]).toBe('sent');
     expect(JSON.parse(finish.params[3])).toEqual(['t1', 't2']);
@@ -219,6 +222,7 @@ describe('Digest template', () => {
       {
         username: 'Sam', period: 'daily', appUrl: 'https://app.test/dashboard',
         settingsUrl: 'https://app.test/settings', unsubscribeUrl: 'https://api.test/unsub?token=x',
+        appStoreUrl: 'https://apps.apple.com/app/id1', playStoreUrl: 'https://play.google.com/store/apps/details?id=x', badgeBaseUrl: 'https://app.test',
         activity: [{ title: 'New reply', message: 'Ann replied' }],
         topics: [{ title: 'Asking for a raise', snippet: 'How do you', where: 'Salary', author: 'ann', comments: 1, reactions: 3, url: 'https://app.test/t1' }],
         posts: [{ snippet: 'Big week <b>', author: 'bob', comments: 2, reactions: 1, url: 'https://app.test/p1' }],
@@ -232,6 +236,12 @@ describe('Digest template', () => {
       expect(html).toContain(label + ' &rarr;');
     expect(html.match(/bgcolor="#9333ea"/g)).toHaveLength(5);
     expect(html).toContain('linear-gradient(90deg,#9333ea,#4f46e5)');
+    // Get the app: both stores, as PNG badges (mail clients don't show SVG).
+    expect(html).toContain('Take AffinityEcho with you');
+    expect(html).toContain('href="https://apps.apple.com/app/id1"');
+    expect(html).toContain('href="https://play.google.com/store/apps/details?id=x"');
+    expect(html).toContain('src="https://app.test/badges/app-store.png"');
+    expect(html).toContain('src="https://app.test/badges/google-play.png"');
     expect(html).toContain('href="https://app.test/t1" target="_blank" style="display:inline-block');
     expect(html).toContain('Big week &lt;b&gt;');
   });
