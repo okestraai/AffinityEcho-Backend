@@ -11,6 +11,7 @@ import {
 import { isAgentAccount } from '../../common/utils/agent-account';
 import logger from '../../common/utils/logger.util';
 import { digestUnsubscribeToken } from './digest-token';
+import { EncryptionUtil } from '../../common/utils/encryption.util';
 
 export type DigestPeriod = 'daily' | 'weekly';
 
@@ -19,6 +20,7 @@ export interface DigestRecipient {
   email: string;
   username: string | null;
   digest_frequency?: string | null;
+  first_name_encrypted?: string | null;
 }
 
 export interface DigestItem {
@@ -74,6 +76,7 @@ export class DigestService {
     private readonly feeds: FeedsService,
     private readonly spaces: SpacesService,
     private readonly email: EmailService,
+    private readonly encryption: EncryptionUtil,
   ) {}
 
   private get appUrl(): string {
@@ -96,7 +99,7 @@ export class DigestService {
   /** Real members who should get a digest today. AI-operated accounts never do. */
   async recipients(): Promise<DigestRecipient[]> {
     const { rows } = await getPool().query(
-      `SELECT id, email, username, digest_frequency
+      `SELECT id, email, username, digest_frequency, first_name_encrypted
          FROM user_profiles
         WHERE email_notifications = true
           AND COALESCE(digest_frequency, 'daily') <> 'never'
@@ -251,16 +254,72 @@ export class DigestService {
     };
   }
 
-  subject(content: DigestContent, period: DigestPeriod): string {
-    const items = [...content.topics, ...content.posts, ...content.nooks];
-    const lead = items[0];
-    if (!lead) return period === 'weekly' ? 'Your week on AffinityEcho' : 'Your day on AffinityEcho';
-    const headline = clip(lead.title || lead.snippet, 70);
-    const more = items.length - 1;
-    const when = period === 'weekly' ? 'this week' : 'today';
-    return more > 0
-      ? `"${headline}" + ${more} more conversation${more === 1 ? '' : 's'} ${when}`
-      : `"${headline}" on AffinityEcho ${when}`;
+  /** What the email calls the member: their first name, or their username if none is stored. */
+  nameFor(user: DigestRecipient): string {
+    if (user.first_name_encrypted) {
+      try {
+        const first = this.encryption.decrypt(user.first_name_encrypted).trim().split(/\s+/)[0];
+        if (/^\p{L}[\p{L}'-]{1,19}$/u.test(first))
+          return first.charAt(0).toUpperCase() + first.slice(1);
+      } catch {
+        // fall back to the username
+      }
+    }
+    return user.username || 'there';
+  }
+
+  /**
+   * A personal subject that opens with the member's name and leads with their top item.
+   * The wording rotates per member and day so the same line doesn't land every morning.
+   */
+  subject(content: DigestContent, period: DigestPeriod, name: string, seed = ''): string {
+    const lead = content.topics[0] ?? content.posts[0] ?? content.nooks[0];
+    const pick = (options: string[]) => {
+      let h = 0;
+      for (const ch of seed) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+      return options[h % options.length];
+    };
+    const fit = (build: (headline: string) => string, text: string) => {
+      // Keep the whole subject short enough to show in full on a phone.
+      for (let max = 60; max >= 20; max -= 10) {
+        const line = build(clip(text, max));
+        if (line.length <= 78) return line;
+      }
+      return build(clip(text, 20));
+    };
+
+    const replies = content.activity.length;
+    if (replies > 0 && !lead)
+      return `${name}, you have ${replies} new update${replies === 1 ? '' : 's'} waiting`;
+    if (!lead)
+      return period === 'weekly' ? `${name}, here's your week on AffinityEcho` : `${name}, here's what you missed today`;
+
+    const text = lead.title || lead.snippet;
+    if (replies > 0)
+      return fit((h) => `${name}, people replied to you, plus "${h}"`, text);
+    if (period === 'weekly')
+      return fit((h) => pick([
+        `${name}, the conversation of the week: "${h}"`,
+        `${name}, you missed this one this week: "${h}"`,
+      ]), text);
+    if (lead.kind === 'nook')
+      return fit((h) => `${name}, "${h}" is open for ${lead.closesIn}. Come talk`, text);
+    if (lead.kind === 'post')
+      return fit((h) => pick([
+        `${name}, this post has people talking: "${h}"`,
+        `${name}, would you agree? "${h}"`,
+      ]), text);
+    return fit((h) => pick(lead.comments >= 3
+      ? [
+          `${name}, everyone's weighing in on "${h}"`,
+          `${name}, ${lead.comments} people have thoughts on "${h}"`,
+          `${name}, what would you say? "${h}"`,
+        ]
+      : [
+          `${name}, you'll want to see this: "${h}"`,
+          `${name}, what would you say? "${h}"`,
+          `${name}, someone asked: "${h}"`,
+        ]), text);
   }
 
   private async claim(userId: string, day: string): Promise<boolean> {
@@ -281,14 +340,14 @@ export class DigestService {
     );
   }
 
-  /** Emails a built digest. The subject is the one members get; a preview also shows it in the body. */
-  private async deliver(user: DigestRecipient, content: DigestContent, period: DigestPeriod, preview = false) {
-    const subject = this.subject(content, period);
+  /** Emails a built digest and returns the subject it went out with. */
+  private async deliver(user: DigestRecipient, content: DigestContent, period: DigestPeriod, now = Date.now()) {
+    const name = this.nameFor(user);
+    const subject = this.subject(content, period, name, `${user.id}:${new Date(now).toISOString().slice(0, 10)}`);
     await this.email.sendDigestEmail(user.email, subject, {
-      username: user.username || 'there',
+      username: name,
       period,
       ...content,
-      previewSubject: preview ? subject : null,
       appUrl: this.link('/dashboard', period),
       notificationsUrl: this.link('/dashboard/notifications', period),
       appStoreUrl: STORE_LINKS.ios,
@@ -303,7 +362,7 @@ export class DigestService {
   /** Emails an admin the digest they would get today, without claiming or recording it. */
   async preview(user: DigestRecipient, period: DigestPeriod, now = Date.now()) {
     const content = await this.build(user, period, now);
-    const subject = await this.deliver(user, content, period, true);
+    const subject = await this.deliver(user, content, period, now);
     return { subject, items: content.topics.length + content.posts.length + content.nooks.length };
   }
 
@@ -328,7 +387,7 @@ export class DigestService {
         return 'skipped';
       }
 
-      await this.deliver(user, content, period);
+      await this.deliver(user, content, period, now);
 
       await this.finish(user.id, day, 'sent', items.map((i) => i.id));
       if (content.activity.length) {

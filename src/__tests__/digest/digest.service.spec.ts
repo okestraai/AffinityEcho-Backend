@@ -67,7 +67,9 @@ function setup(opts: {
     get: (k: string) =>
       ({ FRONTEND_URL: 'https://app.test', BACKEND_URL: 'https://api.test', JWT_SECRET: 'secret' } as any)[k],
   };
-  const service = new DigestService(config as any, feeds as any, spaces as any, email as any);
+  // Stored first names decrypt to the text after "enc:".
+  const encryption = { decrypt: (v: string) => { if (!v.startsWith('enc:')) throw new Error('bad'); return v.slice(4); } };
+  const service = new DigestService(config as any, feeds as any, spaces as any, email as any, encryption as any);
   return { service, feeds, email, queries };
 }
 
@@ -150,7 +152,8 @@ describe('DigestService.send', () => {
     expect(await service.send(ME, 'daily', { now: NOW })).toBe('sent');
     const [to, subject, data] = email.sendDigestEmail.mock.calls[0];
     expect(to).toBe('me@mail.com');
-    expect(subject).toBe('"Topic t1" + 1 more conversation today');
+    expect(subject).toBe('me, people replied to you, plus "Topic t1"');
+    expect(data.username).toBe('me');
     expect(data.unsubscribeUrl).toMatch(/^https:\/\/api\.test\/api\/v1\/email\/unsubscribe\?token=/);
     expect(data.settingsUrl).toContain('/dashboard/profile?tab=settings&utm_source=digest');
     expect(data.appStoreUrl).toBe('https://apps.apple.com/app/id6762884859');
@@ -180,21 +183,54 @@ describe('DigestService.send', () => {
     expect(email.sendDigestEmail).not.toHaveBeenCalled();
   });
 
-  it('a preview uses the real subject, shows it in the body, and is neither claimed nor recorded', async () => {
+  it('a preview sends the same subject a member gets and is neither claimed nor recorded', async () => {
     const { service, email, queries } = setup({ topics: [topic('t1', 'a'), topic('t2', 'b')], posts: [post('p1', 'c')] });
     const result = await service.preview(ME, 'daily', NOW);
-    const expected = '"Topic t1" + 2 more conversations today';
-    expect(result).toEqual({ subject: expected, items: 3 });
-    const [, subject, data] = email.sendDigestEmail.mock.calls[0];
-    expect(subject).toBe(expected);
-    expect(data.previewSubject).toBe(expected);
+    expect(result.items).toBe(3);
+    expect(result.subject).toMatch(/^me, /);
+    expect(email.sendDigestEmail.mock.calls[0][1]).toBe(result.subject);
+    expect(email.sendDigestEmail.mock.calls[0][2]).not.toHaveProperty('previewSubject');
     expect(queries.some((q) => q.sql.includes('email_digests') && !q.sql.includes('SELECT'))).toBe(false);
   });
+});
 
-  it('members never get the test subject box', async () => {
-    const { service, email } = setup({ topics: [topic('t1', 'a'), topic('t2', 'b')] });
-    await service.send(ME, 'daily', { now: NOW });
-    expect(email.sendDigestEmail.mock.calls[0][2].previewSubject).toBeNull();
+describe('Digest subject', () => {
+  const content = (over: any = {}) => ({ topics: [], posts: [], nooks: [], activity: [], ...over });
+  const item = (over: any) => ({ kind: 'topic', id: 'x', authorId: 'a', title: 'Asking for a raise after a great review', snippet: 's', where: null, author: 'a', comments: 5, reactions: 1, url: 'u', ...over });
+  const { service } = setup();
+
+  it("opens with the member's first name, or their username without one", () => {
+    expect(service.nameFor({ ...ME, first_name_encrypted: 'enc:maria' })).toBe('Maria');
+    expect(service.nameFor({ ...ME, first_name_encrypted: 'enc:Ana Lucia' })).toBe('Ana');
+    expect(service.nameFor({ ...ME, first_name_encrypted: 'garbled' })).toBe('me');
+    expect(service.nameFor({ ...ME, first_name_encrypted: 'enc:12345' })).toBe('me');
+    expect(service.nameFor({ ...ME, username: null })).toBe('there');
+  });
+
+  it('leads with the top item and rotates its wording by member and day', () => {
+    const c = content({ topics: [item({})] });
+    const lines = new Set(['u1:2026-12-07', 'u2:2026-12-07', 'u3:2026-12-07', 'u1:2026-12-08', 'u1:2026-12-09'].map((seed) => service.subject(c, 'daily', 'Maria', seed)));
+    expect(lines.size).toBeGreaterThan(1);
+    for (const line of lines) {
+      expect(line.startsWith('Maria, ')).toBe(true);
+      expect(line).toContain('Asking for a raise');
+      expect(line.length).toBeLessThanOrEqual(78);
+    }
+    expect(service.subject(c, 'daily', 'Maria', 'u1:2026-12-07')).toBe(service.subject(c, 'daily', 'Maria', 'u1:2026-12-07'));
+  });
+
+  it('fits a long headline on one phone line', () => {
+    const long = 'x'.repeat(200);
+    expect(service.subject(content({ topics: [item({ title: long })] }), 'daily', 'Christopher', 's').length).toBeLessThanOrEqual(78);
+  });
+
+  it('says how long a Nook stays open, and puts replies to the member first', () => {
+    expect(service.subject(content({ nooks: [item({ kind: 'nook', title: 'Night shift check-in', closesIn: '9h' })] }), 'daily', 'Sam', 's'))
+      .toBe('Sam, "Night shift check-in" is open for 9h. Come talk');
+    expect(service.subject(content({ activity: [{ id: '1', title: 't', message: 'm' }], topics: [item({})] }), 'daily', 'Sam', 's'))
+      .toMatch(/^Sam, people replied to you, plus "Asking for a raise/);
+    expect(service.subject(content({ activity: [{ id: '1', title: 't', message: 'm' }, { id: '2', title: 't', message: 'm' }] }), 'daily', 'Sam', 's'))
+      .toBe('Sam, you have 2 new updates waiting');
   });
 });
 
@@ -254,15 +290,6 @@ describe('Digest template', () => {
     expect(html).toContain('src="https://app.test/badges/google-play.png"');
     expect(html).toContain('href="https://app.test/t1" target="_blank" style="display:inline-block');
     expect(html).toContain('Big week &lt;b&gt;');
-    expect(html).not.toContain('Test digest');
-  });
-
-  it('shows the subject line at the top of a test digest', async () => {
-    const html = await ejs.renderFile(
-      path.resolve(__dirname, '../../common/templates/emails/digest.ejs'),
-      { username: 'Sam', period: 'daily', appUrl: 'a', settingsUrl: 's', unsubscribeUrl: 'u', previewSubject: '"Asking for a raise" + 4 more conversations today' },
-    );
-    expect(html).toContain('Test digest &middot; subject line');
-    expect(html).toContain('&#34;Asking for a raise&#34; + 4 more conversations today');
+    expect(html).not.toContain('subject line');
   });
 });

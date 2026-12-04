@@ -101,7 +101,7 @@ export class DigestController {
     if (period && period !== 'daily' && period !== 'weekly')
       throw new BadRequestException('period must be daily or weekly');
     const { rows } = await getPool().query(
-      'SELECT id, email, username FROM user_profiles WHERE id = $1',
+      'SELECT id, email, username, first_name_encrypted FROM user_profiles WHERE id = $1',
       [user.userId],
     );
     if (!rows[0]?.email) throw new NotFoundException('No email on this account');
