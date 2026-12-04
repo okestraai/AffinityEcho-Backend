@@ -94,6 +94,19 @@ describe('AgentsWorkersService', () => {
     }
   });
 
+  it("offers the News agent's themes and notes on the action which one the topic used", async () => {
+    const themes = [{ rank: 1, title: 'RTO mandates', category: 'work', summary: '', angle: 'How are commutes going?', sourceCount: 4 }];
+    const news = { offer: jest.fn().mockResolvedValue(themes), block: jest.fn(() => 'Things people are talking about today (optional): RTO') };
+    const s = new AgentsWorkersService(createMockConfigService({}) as any, context, llm, api, queue, conductor, undefined, news as any);
+    s.rng = () => 0.99;
+    jest.spyOn(s as any, 'pause').mockResolvedValue(undefined);
+    llm.json.mockResolvedValue({ title: 'Back in the office 4 days', content: 'My commute doubled.', tags: [], theme: 0 });
+    await s.run(job('forum'), AGENTS_DEFAULTS);
+    expect(news.offer).toHaveBeenCalledWith(AGENTS_DEFAULTS, 'topic', expect.any(Function), expect.stringContaining('Wellbeing'));
+    expect(llm.json.mock.calls[0][1]).toContain('Things people are talking about today (optional)');
+    expect(inserts[0].preview).toBe('Back in the office 4 days · theme: RTO mandates');
+  });
+
   it('starts topics in the quietest forum the cast can reach', async () => {
     context.forums.mockResolvedValue([
       { id: 'busy', name: 'Parenting', description: '', rules: [], space: null, isOtherTopics: false },

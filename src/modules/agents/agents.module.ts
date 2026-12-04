@@ -14,6 +14,7 @@ import { AgentsConductorService } from './agents-conductor.service';
 import { AgentsProcessor } from './agents.processor';
 import { AgentsController } from './agents.controller';
 import { AgentsCopywriterService } from './agents-copywriter.service';
+import { AgentsNewsService } from './agents-news.service';
 
 // Beta activity agents: an orchestrator (Conductor) and six workers (forum, nook, feed,
 // conversation, engagement, onboarding) that act through the public API as the seeded test accounts.
@@ -30,6 +31,7 @@ import { AgentsCopywriterService } from './agents-copywriter.service';
     AgentsConductorService,
     AgentsProcessor,
     AgentsCopywriterService,
+    AgentsNewsService,
   ],
   exports: [AgentsCopywriterService],
 })

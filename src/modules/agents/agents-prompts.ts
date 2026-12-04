@@ -139,6 +139,7 @@ export function forumPrompt(
   where: string,
   recentTitles: string[],
   style: WritingStyle = pickStyle('topic'),
+  trending = '',
 ) {
   return {
     system: COMMUNITY,
@@ -148,6 +149,7 @@ Start a new discussion topic in the forum "${forum.name}" in ${where}.
 Forum purpose: ${forum.description || 'general discussion'}${forum.rules.length ? `\nForum rules: ${forum.rules.join('; ')}` : ''}
 ${forum.isOtherTopics ? 'This is the "Other topics" forum: pick a subject that fits no other forum and give it a short label (1-3 words).' : ''}
 ${avoidBlock(recentTitles, 'Already posted recently (this forum first, then the wider community).')}
+${trending}
 
 Vary the kind of topic: a question, an experience, a dilemma, a small win, a vent, or advice-seeking. Titles read like a person typed them, not like a headline.
 ${styleLine(style)} (This is the body length.)
@@ -164,6 +166,7 @@ export function nookPrompt(
   recentTitles: string[],
   style: WritingStyle = pickStyle('nook'),
   subject: string = pickSubject(),
+  trending = '',
 ) {
   return {
     system: COMMUNITY,
@@ -172,6 +175,7 @@ export function nookPrompt(
 Open a Nook: a temporary room that disappears in ${hours} hour${hours === 1 ? '' : 's'}, in ${where}. Nooks are for timely, candid conversations people want to have now (something that happened today, a decision this week, a feeling right now).
 Subject area this time: ${subject}.
 ${avoidBlock(recentTitles, 'Already posted recently across the community.')}
+${trending}
 
 The description is the first thing people read in the room, written as you, about what is on your mind right now.
 ${styleLine(style)} (This is the description length.)
@@ -186,6 +190,7 @@ export function feedPrompt(
   recentSnippets: string[],
   style: WritingStyle = pickStyle('post'),
   subject: string = pickSubject(),
+  trending = '',
 ) {
   return {
     system: COMMUNITY,
@@ -194,6 +199,7 @@ export function feedPrompt(
 Write a feed post for ${where}. Feed posts are short updates: a reflection, a win, a vent, a question to the community, something you learned, or a resource described in words (no links).
 Subject area this time: ${subject}.
 ${avoidBlock(recentSnippets, 'Already posted recently across the community.')}
+${trending}
 
 ${styleLine(style)}
 JSON: {"content": "the post", "tags": ["1-3 lowercase words"], "anonymous": true or false}`,
@@ -365,4 +371,68 @@ ${brief.angles.map((a) => `- ${a}: ${COPY_ANGLES[a]}`).join('\n')}
 
 JSON: {"candidates": [{"angle": one of the angle names above, "lead": index of the item the subject is about, "subject": "text after the name and comma", "preheader": "..."}]}`,
   };
+}
+
+// ---------------------------------------------------------------------------------------------
+// News agent: turns the day's headlines into themes the forum, Nook and feed agents may draw on.
+
+export interface NewsTheme {
+  id?: string;
+  rank: number;
+  title: string;
+  category: string;
+  summary: string;
+  angle: string;
+  sourceCount: number;
+}
+
+export interface Headline {
+  source: string;
+  lean: string;
+  category: string;
+  title: string;
+  description: string;
+}
+
+export function newsThemesPrompt(headlines: Headline[], categories: readonly string[]) {
+  return {
+    system: `You are the News editor for Affinity Echo, a community where people talk honestly about work, identity and life in the US. Each morning you read the day's headlines from sources across the political spectrum and pick out the themes people will be talking about at work and at home. You are neutral: you describe what is happening, never take a side, and never repeat a claim as fact when the headline frames it as a claim. Reply with JSON only.`,
+    user: `Today's headlines ([index] source (lean): title):
+${headlines.map((h, i) => `[${i}] ${h.source} (${h.lean}): ${h.title}`).join('\n')}
+
+Group these into up to 15 themes. A theme is one underlying story or trend, usually covered by several sources. Favour stories that touch work, careers, money, fairness, identity, immigration, and policy that affects people's lives. Skip celebrity gossip, sports scores, crime blotter items and market tickers.
+
+For each theme:
+- "title": a short neutral name for it (under 70 characters).
+- "category": one of ${categories.join(', ')}.
+- "summary": one neutral sentence on what is happening (under 200 characters).
+- "angle": one question about how this touches ordinary people's work or life, the kind of thing someone might bring up with coworkers or friends (under 160 characters). Never partisan.
+- "headlines": the indexes of the headlines in this theme.
+
+JSON: {"themes": [{"title": "...", "category": "...", "summary": "...", "angle": "...", "headlines": [0, 3]}]}`,
+  };
+}
+
+// Three of today's themes for one creation, favouring higher-ranked ones and ones that fit the place.
+export function pickThemes(themes: NewsTheme[], rng: () => number = Math.random, context = '', count = 3): NewsTheme[] {
+  const ctx = new Set(context.toLowerCase().split(/[^a-z]+/).filter((w) => w.length >= 4));
+  const fits = (t: NewsTheme) =>
+    `${t.title} ${t.summary} ${t.category}`.toLowerCase().split(/[^a-z]+/).filter((w) => ctx.has(w)).length;
+  return themes
+    .map((t) => {
+      const w = (1 / Math.max(1, t.rank)) * (1 + 2 * fits(t));
+      return { t, key: Math.log(Math.max(rng(), 1e-12)) / w };
+    })
+    .sort((a, b) => b.key - a.key)
+    .slice(0, count)
+    .map((x) => x.t);
+}
+
+// The optional block offered to the forum, Nook and feed agents.
+export function trendingBlock(themes: NewsTheme[], otherwise = 'the subject area above'): string {
+  if (!themes.length) return '';
+  return `Things people are talking about today (optional):
+${themes.map((t, i) => `[${i}] ${t.title}: ${t.angle}`).join('\n')}
+Use one only if this person would genuinely bring it up. If you do, write about how it touches your own work or life, as yourself. Do not summarise or quote the news, do not name real companies, politicians or other real people, no links, no partisan cheerleading. Otherwise ignore this list completely and write about ${otherwise}.
+Add "theme" to your JSON: the index of the theme you used, or null.`;
 }

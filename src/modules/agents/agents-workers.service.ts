@@ -19,6 +19,8 @@ import {
   MIN_THREAD_AGE_MS,
 } from './agents.constants';
 import { AgentsConductorService } from './agents-conductor.service';
+import { AgentsNewsService } from './agents-news.service';
+import { NewsTheme } from './agents-prompts';
 import {
   REACTIONS,
   ReplyPlan,
@@ -42,6 +44,11 @@ const MINUTE = 60 * 1000;
 const JOB_OPTS = { removeOnComplete: 500, removeOnFail: 500 };
 
 const pick = <T>(items: T[], rng: () => number = Math.random): T => items[Math.floor(rng() * items.length)];
+// The News agent's theme a draft says it used, noted on the action so admins can see it.
+const themeNote = (themes: NewsTheme[], out: any): string => {
+  const i = out?.theme;
+  return Number.isInteger(i) && themes[i] ? ` · theme: ${themes[i].title}` : '';
+};
 const chance = (p: number) => Math.random() < p;
 const clip = (s: unknown, n: number) => String(s ?? '').trim().slice(0, n);
 const tagsOf = (v: unknown, max: number) =>
@@ -222,6 +229,7 @@ export class AgentsWorkersService {
     @InjectQueue(AGENTS_QUEUE) private readonly queue: Queue,
     private readonly conductor: AgentsConductorService,
     private readonly onboarding?: AgentsOnboardingService,
+    private readonly news?: AgentsNewsService,
   ) {
     this.admin = supabaseAdmin(config);
   }
@@ -313,7 +321,11 @@ Your first idea was too close to something already posted: "${dup.slice(0, 160)}
 
     const voice = await this.context.voiceCard(member);
     const recent = [...(await this.context.recentTopicTitles(forum.id)), ...(await this.context.recentCreations())];
-    const prompt = forumPrompt(member, voice, forum, this.where(forum.space), recent, pickStyle('topic', this.rng));
+    const themes = (await this.news?.offer(settings, 'topic', this.rng, `${forum.name} ${forum.description}`)) ?? [];
+    const prompt = forumPrompt(
+      member, voice, forum, this.where(forum.space), recent, pickStyle('topic', this.rng),
+      this.news?.block(themes, "the forum's purpose") ?? '',
+    );
     const { out, dup } = await this.draft(prompt, settings, (o) => ({ title: o?.title, body: String(o?.content ?? '') }), recent);
     if (dup) return this.log(job, member, 'create_topic', { status: 'skipped', targetType: 'forum', targetId: forum.id, error: `Too close to a recent post: ${dup.slice(0, 120)}` });
     const body: Record<string, unknown> = {
@@ -326,12 +338,12 @@ Your first idea was too close to something already posted: "${dup.slice(0, 160)}
     if (forum.isOtherTopics && out?.label) body.label = clip(out.label, 40);
     if (!body.title || !body.content) throw new Error('The model returned an empty topic');
 
-    if (job.dryRun) return this.log(job, member, 'create_topic', { status: 'dry_run', targetType: 'forum', targetId: forum.id, preview: `${body.title}: ${body.content}` });
+    if (job.dryRun) return this.log(job, member, 'create_topic', { status: 'dry_run', targetType: 'forum', targetId: forum.id, preview: `${body.title}: ${body.content}${themeNote(themes, out)}` });
     // Company and Students forums need membership first, as in the app.
     if (forum.space) await this.api.call(member, 'POST', `/forum/${forum.id}/join`).catch(() => undefined);
     const created = await this.api.call(member, 'POST', '/forum/topics', body);
     const topicId = idOf(created);
-    await this.log(job, member, 'create_topic', { status: 'done', targetType: 'forum', targetId: forum.id, createdType: 'topic', createdId: topicId, preview: String(body.title) });
+    await this.log(job, member, 'create_topic', { status: 'done', targetType: 'forum', targetId: forum.id, createdType: 'topic', createdId: topicId, preview: `${body.title}${themeNote(themes, out)}` });
     if (topicId) await this.queueReplies(job, settings, { type: 'topic', id: topicId }, 1 + Math.floor(this.rng() * 4), FOLLOW_UP_CAP_MS);
   }
 
@@ -350,7 +362,11 @@ Your first idea was too close to something already posted: "${dup.slice(0, 160)}
 
     const voice = await this.context.voiceCard(member);
     const recent = await this.context.recentCreations();
-    const prompt = nookPrompt(member, voice, this.where(space), hours, recent, pickStyle('nook', this.rng), pickSubject(this.rng));
+    const themes = (await this.news?.offer(settings, 'nook', this.rng)) ?? [];
+    const prompt = nookPrompt(
+      member, voice, this.where(space), hours, recent, pickStyle('nook', this.rng), pickSubject(this.rng),
+      this.news?.block(themes) ?? '',
+    );
     const { out, dup } = await this.draft(prompt, settings, (o) => ({ title: o?.title, body: String(o?.description ?? '') }), recent);
     if (dup) return this.log(job, member, 'create_nook', { status: 'skipped', error: `Too close to a recent post: ${dup.slice(0, 120)}` });
     const urgency = ['low', 'medium', 'high'].includes(out?.urgency) ? out.urgency : 'medium';
@@ -365,10 +381,10 @@ Your first idea was too close to something already posted: "${dup.slice(0, 160)}
     };
     if (!body.title || !body.description) throw new Error('The model returned an empty Nook');
 
-    if (job.dryRun) return this.log(job, member, 'create_nook', { status: 'dry_run', preview: `${body.title} (${hours}h): ${body.description}` });
+    if (job.dryRun) return this.log(job, member, 'create_nook', { status: 'dry_run', preview: `${body.title} (${hours}h): ${body.description}${themeNote(themes, out)}` });
     const created = await this.api.call(member, 'POST', '/nooks', body);
     const nookId = idOf(created);
-    await this.log(job, member, 'create_nook', { status: 'done', createdType: 'nook', createdId: nookId, preview: `${body.title} (${hours}h)` });
+    await this.log(job, member, 'create_nook', { status: 'done', createdType: 'nook', createdId: nookId, preview: `${body.title} (${hours}h)${themeNote(themes, out)}` });
     if (!nookId) return;
     // Others drop in over the Nook's life (at most 6 hours of it), before it disappears.
     const life = Math.max(10, Math.min(hours * 60 - 10, 6 * 60)) * MINUTE;
@@ -384,7 +400,11 @@ Your first idea was too close to something already posted: "${dup.slice(0, 160)}
     const space = roll < 0.7 ? null : member.isStudent && roll > 0.9 ? 'Students' : member.company;
     const voice = await this.context.voiceCard(member);
     const recent = await this.context.recentCreations();
-    const prompt = feedPrompt(member, voice, this.where(space), recent, pickStyle('post', this.rng), pickSubject(this.rng));
+    const themes = (await this.news?.offer(settings, 'post', this.rng)) ?? [];
+    const prompt = feedPrompt(
+      member, voice, this.where(space), recent, pickStyle('post', this.rng), pickSubject(this.rng),
+      this.news?.block(themes) ?? '',
+    );
     const { out, dup } = await this.draft(prompt, settings, (o) => ({ body: String(o?.content ?? '') }), recent);
     if (dup) return this.log(job, member, 'create_post', { status: 'skipped', error: `Too close to a recent post: ${dup.slice(0, 120)}` });
     const body = {
@@ -395,10 +415,10 @@ Your first idea was too close to something already posted: "${dup.slice(0, 160)}
       tags: tagsOf(out?.tags, 3),
     };
     if (!body.content) throw new Error('The model returned an empty post');
-    if (job.dryRun) return this.log(job, member, 'create_post', { status: 'dry_run', preview: body.content });
+    if (job.dryRun) return this.log(job, member, 'create_post', { status: 'dry_run', preview: `${body.content}${themeNote(themes, out)}` });
     const created = await this.api.call(member, 'POST', '/feeds/posts', body);
     const postId = idOf(created);
-    await this.log(job, member, 'create_post', { status: 'done', createdType: 'post', createdId: postId, preview: body.content.slice(0, 200) });
+    await this.log(job, member, 'create_post', { status: 'done', createdType: 'post', createdId: postId, preview: `${body.content.slice(0, 200)}${themeNote(themes, out)}` });
     if (postId) await this.queueReplies(job, settings, { type: 'post', id: postId }, 1 + Math.floor(this.rng() * 4), FOLLOW_UP_CAP_MS);
   }
 

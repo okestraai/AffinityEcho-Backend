@@ -13,6 +13,7 @@ import { AdminGuard } from '../../common/guards/admin.guard';
 import { SuperAdminGuard } from '../../common/guards/super-admin.guard';
 import { AgentsConductorService } from './agents-conductor.service';
 import { AgentQuotas, QUOTA_LIMITS } from './agents-settings';
+import { AgentsNewsService } from './agents-news.service';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -21,7 +22,27 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 @UseGuards(JwtAuthGuard)
 @ApiBearerAuth('access-token')
 export class AgentsController {
-  constructor(private readonly conductor: AgentsConductorService) {}
+  constructor(
+    private readonly conductor: AgentsConductorService,
+    private readonly news: AgentsNewsService,
+  ) {}
+
+  @Get('news')
+  @UseGuards(AdminGuard)
+  @ApiOperation({ summary: "The News agent's latest themes and whether it is reading the news right now" })
+  async newsThemes() {
+    const themes = await this.news.latest();
+    return { running: this.news.isRunning, themeDate: themes[0]?.themeDate ?? null, themes };
+  }
+
+  @Post('news/run')
+  @UseGuards(SuperAdminGuard)
+  @ApiOperation({ summary: 'Read the news and rebuild today’s themes now (takes about a minute)' })
+  runNews() {
+    // Reading 50 feeds and the model call take longer than a request should wait, so it runs in the
+    // background and the panel polls GET news.
+    return { started: this.news.refreshInBackground() };
+  }
 
   @Post('run')
   @UseGuards(SuperAdminGuard)

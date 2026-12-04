@@ -33,6 +33,30 @@ export interface AgentsSettings {
   // Non-seed accounts (internal testers) whose content agents may engage. Frozen at setup, so
   // anyone who signs up later is never engaged.
   tester_user_ids: string[];
+  // News agent: today's trending themes, offered to the forum, Nook and feed agents.
+  news: NewsSettings;
+}
+
+export const NEWS_CATEGORIES = [
+  'politics',
+  'business',
+  'work',
+  'immigration',
+  'discrimination',
+  'identity',
+  'law',
+  'tech',
+  'students',
+  'general',
+] as const;
+export type NewsCategory = (typeof NEWS_CATEGORIES)[number];
+
+export interface NewsSettings {
+  enabled: boolean;
+  // Share of new topics, Nooks and posts that are offered today's themes (0 to 1).
+  share: number;
+  // Theme categories the agents may be offered.
+  categories: NewsCategory[];
 }
 
 export const QUOTA_LIMITS: Record<keyof AgentQuotas, number> = {
@@ -54,6 +78,7 @@ export const AGENTS_DEFAULTS: AgentsSettings = {
   skip_spaces: ['Memorial University of Newfoundland', 'Staples Canada'],
   llm: 'vllm',
   tester_user_ids: [],
+  news: { enabled: true, share: 0.35, categories: [...NEWS_CATEGORIES] },
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -126,6 +151,27 @@ export function checkAgentsSettings(value: Record<string, unknown>): Partial<Age
           throw new BadRequestException('tester_user_ids must be a list of user ids');
         out.tester_user_ids = [...new Set(v as string[])];
         break;
+      case 'news': {
+        if (!v || typeof v !== 'object' || Array.isArray(v))
+          throw new BadRequestException('news must be an object');
+        const news = { ...AGENTS_DEFAULTS.news };
+        for (const [name, x] of Object.entries(v as Record<string, unknown>)) {
+          if (name === 'enabled') {
+            if (typeof x !== 'boolean') throw new BadRequestException('news.enabled must be on or off');
+            news.enabled = x;
+          } else if (name === 'share') {
+            if (typeof x !== 'number' || !(x >= 0 && x <= 1))
+              throw new BadRequestException('news.share must be between 0 and 1');
+            news.share = x;
+          } else if (name === 'categories') {
+            if (!Array.isArray(x) || x.some((c) => !NEWS_CATEGORIES.includes(c as NewsCategory)))
+              throw new BadRequestException(`news.categories must come from: ${NEWS_CATEGORIES.join(', ')}`);
+            news.categories = [...new Set(x as NewsCategory[])];
+          } else throw new BadRequestException(`Unknown news setting: ${name}`);
+        }
+        out.news = news;
+        break;
+      }
       default:
         throw new BadRequestException(`Unknown agents setting: ${key}`);
     }
