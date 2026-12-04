@@ -123,6 +123,7 @@ export class EmailService {
     template: string,
     data: any,
     attachments?: { filename: string; content: string | Buffer; contentType?: string; cid?: string }[],
+    headers?: Record<string, string>,
   ) {
     // Ensure connection
     if (!this.isConnected) {
@@ -144,6 +145,7 @@ export class EmailService {
         subject,
         html,
         ...(attachments?.length ? { attachments } : {}),
+        ...(headers ? { headers } : {}),
       };
 
       const result = await this.transporter.sendMail(mailOptions);
@@ -327,22 +329,15 @@ export class EmailService {
     );
   }
 
+  // The digest carries one-click unsubscribe headers (RFC 8058) as bulk mail should.
   async sendDigestEmail(
     email: string,
-    username: string,
-    period: 'Daily' | 'Weekly',
-    notifications: Array<{ title: string; message: string }>,
+    subject: string,
+    data: Record<string, unknown> & { unsubscribeUrl: string },
   ) {
-    const subject =
-      period === 'Daily'
-        ? 'Your Daily AffinityEcho Digest'
-        : 'Your Weekly AffinityEcho Digest';
-
-    return this.sendEmail(email, subject, 'digest', {
-      username,
-      period,
-      notifications,
-      appUrl: this.config.get('FRONTEND_URL') || 'https://affinityecho.com',
+    return this.sendEmail(email, subject, 'digest', data, undefined, {
+      'List-Unsubscribe': `<${data.unsubscribeUrl}>`,
+      'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
     });
   }
 

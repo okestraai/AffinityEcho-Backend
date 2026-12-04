@@ -5,52 +5,117 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Your AffinityEcho Digest</title>
 </head>
-<body style="font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; line-height: 1.6; color: #4b5563; margin: 0; padding: 0; background-color: #f3f4f6;" bgcolor="#f3f4f6">
+<%
+  var weekly = period === 'weekly';
+  var topicList = locals.topics || [];
+  var postList = locals.posts || [];
+  var nookList = locals.nooks || [];
+  var activityList = locals.activity || [];
+  function plural(n, one, many) { return n + ' ' + (n === 1 ? one : (many || one + 's')); }
+  function esc(v) { return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) { return '&#' + c.charCodeAt(0) + ';'; }); }
+  // Brand buttons: a solid purple fill (#9333ea, what Outlook shows) with the app's purple-to-indigo
+  // gradient on top where supported. The link fills the button, so all of it is clickable.
+  function button(url, label, big) {
+    var radius = big ? 10 : 8;
+    return '<table role="presentation" cellpadding="0" cellspacing="0" border="0"' + (big ? ' align="center" style="margin:0 auto;"' : '') + '><tr>' +
+      '<td bgcolor="#9333ea" style="border-radius:' + radius + 'px;background-color:#9333ea;background-image:linear-gradient(90deg,#9333ea,#4f46e5);">' +
+      '<a href="' + esc(url) + '" target="_blank" style="display:inline-block;padding:' + (big ? '14px 34px' : '9px 18px') + ';font-size:' + (big ? 16 : 14) + 'px;font-weight:600;line-height:1.2;color:#ffffff;text-decoration:none;border-radius:' + radius + 'px;">' +
+      esc(label) + ' &rarr;</a></td></tr></table>';
+  }
+  var heading = 'margin: 0 0 12px; font-size: 13px; letter-spacing: .06em; text-transform: uppercase; color: #6b7280;';
+  var card = 'border: 1px solid #e5e7eb; border-radius: 10px; padding: 16px 18px;';
+  var meta = 'margin: 8px 0 12px; font-size: 12px; color: #9ca3af;';
+%>
+<body style="font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; line-height: 1.55; color: #4b5563; margin: 0; padding: 0; background-color: #f3f4f6;" bgcolor="#f3f4f6">
+  <!-- Preheader: the line inbox previews show after the subject -->
+  <div style="display:none;max-height:0;overflow:hidden;opacity:0;color:#f3f4f6;">
+    <%= (topicList[0] && topicList[0].title) || (postList[0] && postList[0].snippet) || 'What people are talking about on AffinityEcho' %>
+  </div>
   <table cellpadding="0" cellspacing="0" border="0" width="100%" style="background-color: #f3f4f6;" bgcolor="#f3f4f6">
-  <tr><td align="center" style="padding: 20px 0;">
-  <table cellpadding="0" cellspacing="0" border="0" width="600" style="max-width: 600px; background-color: #ffffff; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 6px rgba(0,0,0,0.07);" bgcolor="#ffffff">
+  <tr><td align="center" style="padding: 20px 10px;">
+  <table cellpadding="0" cellspacing="0" border="0" width="600" style="max-width: 600px; width: 100%; background-color: #ffffff; border-radius: 12px; overflow: hidden;" bgcolor="#ffffff">
 
     <!-- Header -->
     <tr><td>
-      <div style="background: linear-gradient(135deg, #9333ea 0%, #4f46e5 50%, #3b82f6 100%); background-color: #9333ea; padding: 36px 40px; text-align: center; color: white;">
-        <h1 style="margin: 0; font-size: 26px; font-weight: 700; color: white;">Your <%= period %> Digest</h1>
-        <p style="margin: 8px 0 0; opacity: 0.9; font-size: 15px; color: white;">Here's what happened while you were away, <%= username %></p>
+      <div style="background: linear-gradient(135deg, #9333ea 0%, #4f46e5 50%, #3b82f6 100%); background-color: #9333ea; padding: 30px 32px; text-align: center; color: white;">
+        <h1 style="margin: 0; font-size: 24px; font-weight: 700; color: white;"><%= weekly ? 'Your week on AffinityEcho' : 'Today on AffinityEcho' %></h1>
+        <p style="margin: 6px 0 0; font-size: 15px; color: #ede9fe;">Hi <%= username %>, here's what people are talking about.</p>
       </div>
     </td></tr>
 
-    <!-- Body -->
-    <tr><td style="padding: 36px 40px;">
+    <tr><td style="padding: 28px 32px 8px;">
 
-      <% if (notifications.length === 0) { %>
-        <p style="color: #6b7280; font-size: 15px;">No new activity in the past <%= period === 'Daily' ? '24 hours' : '7 days' %>. Check back soon!</p>
-      <% } else { %>
-
-        <p style="color: #4b5563; font-size: 15px; margin: 0 0 24px;">You have <strong style="color: #9333ea;"><%= notifications.length %> update<%= notifications.length !== 1 ? 's' : '' %></strong> from the past <%= period === 'Daily' ? '24 hours' : '7 days' %>:</p>
-
-        <% notifications.forEach(function(n) { %>
-        <table cellpadding="0" cellspacing="0" border="0" width="100%" style="margin-bottom: 12px;">
-        <tr><td style="background-color: #f9fafb; padding: 14px 16px; border-radius: 8px; border-left: 3px solid #9333ea;" bgcolor="#f9fafb">
+      <% if (activityList.length) { %>
+        <h2 style="<%= heading %>">Your activity</h2>
+        <% activityList.forEach(function(n) { %>
+        <table cellpadding="0" cellspacing="0" border="0" width="100%" style="margin-bottom: 8px;">
+        <tr><td style="background-color: #faf5ff; padding: 10px 14px; border-radius: 8px;" bgcolor="#faf5ff">
           <p style="margin: 0; font-size: 14px; color: #111827;"><strong><%= n.title %></strong></p>
-          <p style="margin: 4px 0 0; font-size: 13px; color: #6b7280;"><%= n.message %></p>
+          <% if (n.message) { %><p style="margin: 2px 0 0; font-size: 13px; color: #6b7280;"><%= n.message %></p><% } %>
         </td></tr>
         </table>
         <% }); %>
-
+        <div style="margin: 12px 0 28px;"><%- button(locals.notificationsUrl || appUrl, 'See your notifications') %></div>
       <% } %>
 
-      <!-- CTA -->
-      <table cellpadding="0" cellspacing="0" border="0" style="margin: 28px auto 0;">
-      <tr><td align="center" bgcolor="#9333ea" style="background-color: #9333ea; border-radius: 8px; padding: 13px 32px;">
-        <a href="<%= appUrl %>" style="color: white; text-decoration: none; font-weight: 600; font-size: 15px; display: inline-block;">Open AffinityEcho</a>
-      </td></tr>
-      </table>
+      <% if (topicList.length) { %>
+        <h2 style="<%= heading %>">Top discussions</h2>
+        <% topicList.forEach(function(t) { %>
+        <table cellpadding="0" cellspacing="0" border="0" width="100%" style="margin-bottom: 14px;">
+        <tr><td style="<%= card %>">
+          <% if (t.where) { %><p style="margin: 0 0 4px; font-size: 12px; color: #9333ea; font-weight: 600;"><%= t.where %></p><% } %>
+          <a href="<%= t.url %>" target="_blank" style="font-size: 16px; font-weight: 700; color: #111827; text-decoration: none;"><%= t.title %></a>
+          <% if (t.snippet) { %><p style="margin: 6px 0 0; font-size: 14px; color: #4b5563;"><%= t.snippet %></p><% } %>
+          <p style="<%= meta %>"><%= t.author %> &middot; <%= plural(t.comments, 'reply', 'replies') %> &middot; <%= plural(t.reactions, 'reaction') %></p>
+          <%- button(t.url, t.comments > 0 ? 'Join the discussion' : 'Be the first to reply') %>
+        </td></tr>
+        </table>
+        <% }); %>
+      <% } %>
+
+      <% if (postList.length) { %>
+        <h2 style="<%= heading %> margin-top: 16px;">From the feed</h2>
+        <% postList.forEach(function(p) { %>
+        <table cellpadding="0" cellspacing="0" border="0" width="100%" style="margin-bottom: 14px;">
+        <tr><td style="<%= card %>">
+          <a href="<%= p.url %>" target="_blank" style="font-size: 15px; color: #111827; text-decoration: none;"><%= p.snippet %></a>
+          <p style="<%= meta %>"><%= p.author %> &middot; <%= plural(p.comments, 'comment') %> &middot; <%= plural(p.reactions, 'like') %></p>
+          <%- button(p.url, 'Read and comment') %>
+        </td></tr>
+        </table>
+        <% }); %>
+      <% } %>
+
+      <% if (nookList.length) { %>
+        <h2 style="<%= heading %> margin-top: 16px;">Nooks open now</h2>
+        <% nookList.forEach(function(n) { %>
+        <table cellpadding="0" cellspacing="0" border="0" width="100%" style="margin-bottom: 14px;">
+        <tr><td style="<%= card %> background-color: #fdfcff;" bgcolor="#fdfcff">
+          <a href="<%= n.url %>" target="_blank" style="font-size: 15px; font-weight: 700; color: #111827; text-decoration: none;"><%= n.title %></a>
+          <% if (n.snippet) { %><p style="margin: 6px 0 0; font-size: 14px; color: #4b5563;"><%= n.snippet %></p><% } %>
+          <p style="<%= meta %>"><%= plural(n.comments, 'message') %> &middot; <%= plural(n.reactions, 'member') %> &middot; closes in <%= n.closesIn %></p>
+          <%- button(n.url, 'Join the Nook') %>
+        </td></tr>
+        </table>
+        <% }); %>
+      <% } %>
+
+      <!-- Main call to action -->
+      <div style="margin: 26px 0 8px; text-align: center;">
+        <p style="margin: 0 0 14px; font-size: 15px; color: #374151;">There's more waiting for you, and your voice helps someone else.</p>
+        <%- button(appUrl, 'Open AffinityEcho', true) %>
+      </div>
+      <div style="height: 22px;"></div>
 
     </td></tr>
 
     <!-- Footer -->
-    <tr><td style="background-color: #f9fafb; padding: 20px 40px; text-align: center; border-top: 1px solid #e5e7eb;" bgcolor="#f9fafb">
-      <p style="margin: 0 0 6px; color: #9ca3af; font-size: 13px;">You're receiving this because you have <%= period === 'Daily' ? 'daily' : 'weekly' %> digests enabled.</p>
-      <p style="margin: 0; font-size: 12px; color: #9ca3af;">To change your preferences, visit your notification settings in the app.</p>
+    <tr><td style="background-color: #f9fafb; padding: 18px 32px; text-align: center; border-top: 1px solid #e5e7eb;" bgcolor="#f9fafb">
+      <p style="margin: 0 0 6px; color: #9ca3af; font-size: 12px;">You're getting this because <%= weekly ? 'weekly' : 'daily' %> digests are on for your account.</p>
+      <p style="margin: 0; font-size: 12px; color: #9ca3af;">
+        <a href="<%= unsubscribeUrl %>" style="color: #6b7280;">Unsubscribe from digests</a> &middot;
+        <a href="<%= settingsUrl %>" style="color: #6b7280;">Email settings</a>
+      </p>
       <p style="margin: 10px 0 0; font-size: 12px; color: #9ca3af;">&copy; <%= new Date().getFullYear() %> AffinityEcho. A safe space for every conversation.</p>
     </td></tr>
 

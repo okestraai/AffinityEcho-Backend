@@ -538,6 +538,8 @@ export class FeedsService {
           title: topic.title,
           text: topic.content,
           forum_name: topic.forum?.name || 'Unknown Forum',
+          forum_id: topic.forum_id,
+          space: topic.company_name ?? null,
           tags: topic.tags,
         },
         engagement: {
@@ -680,6 +682,7 @@ export class FeedsService {
           nook_temperature: nook.temperature || 'cool',
           nook_members: nook.members_count || 0,
           nook_time_left: timeLeft,
+          expires_at: nook.expires_at,
         },
         engagement: {
           likes: 0,

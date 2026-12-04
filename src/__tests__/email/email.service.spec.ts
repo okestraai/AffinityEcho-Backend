@@ -60,11 +60,18 @@ describe('EmailService', () => {
   });
 
   describe('sendDigestEmail', () => {
-    it('should send digest email', async () => {
-      await service.sendDigestEmail('user@test.com', 'TestUser', 'Daily', [
-        { title: 'New follower', message: 'Someone followed you' },
-      ]);
-      expect(true).toBe(true);
+    it('sends the digest with one-click unsubscribe headers', async () => {
+      const send = jest.spyOn(service as any, 'sendEmail').mockResolvedValue(undefined);
+      await service.sendDigestEmail('user@test.com', 'Top today', {
+        username: 'TestUser',
+        unsubscribeUrl: 'https://api.test/unsub?token=abc',
+      });
+      const [to, subject, template, , , headers] = send.mock.calls[0] as any[];
+      expect([to, subject, template]).toEqual(['user@test.com', 'Top today', 'digest']);
+      expect(headers).toEqual({
+        'List-Unsubscribe': '<https://api.test/unsub?token=abc>',
+        'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+      });
     });
   });
 

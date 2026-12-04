@@ -1,157 +1,86 @@
 import { Injectable } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
-import { ConfigService } from '@nestjs/config';
-import { supabaseAdmin } from '../database/supabase.client';
-import { EmailService } from '../common/utils/email/email.service';
+import { getPool } from '../database/pg-client';
+import { DigestService, DigestPeriod, DigestOutcome } from '../modules/digest/digest.service';
 import logger from '../common/utils/logger.util';
+
+// A short pause between sends keeps the mail provider happy.
+export const DIGEST_SEND_GAP_MS = 300;
 
 @Injectable()
 export class DigestCronJobs {
-  private admin;
+  private running = false;
 
-  constructor(
-    private config: ConfigService,
-    private emailService: EmailService,
-  ) {
-    this.admin = supabaseAdmin(config);
-  }
+  constructor(private readonly digest: DigestService) {}
 
-  // Runs every day at 8:00 AM UTC — checks admin-configured frequency to decide what to send
-  @Cron('0 0 8 * * *')
+  // 13:00 UTC: 8 AM Eastern, 5 AM Pacific. Members are all in the US.
+  @Cron('0 0 13 * * *')
   async sendDailyDigests() {
-    await this.sendDigests();
+    await this.run();
   }
 
-  private async getAdminDigestFrequency(): Promise<
-    'daily' | 'weekly' | 'never'
-  > {
+  private async adminFrequency(): Promise<'daily' | 'weekly' | 'never'> {
     try {
-      const { data } = await this.admin
-        .from('system_settings')
-        .select('value')
-        .eq('key', 'notifications')
-        .single();
-      return data?.value?.digest_frequency ?? 'daily';
+      const { rows } = await getPool().query(
+        `SELECT value->>'digest_frequency' AS f FROM system_settings WHERE key = 'notifications'`,
+      );
+      const f = rows[0]?.f;
+      return f === 'weekly' || f === 'never' ? f : 'daily';
     } catch {
       return 'daily';
     }
   }
 
-  private async sendDigests() {
-    const frequency = await this.getAdminDigestFrequency();
+  /** Which digest a member gets today, if any. The admin setting wins over the member's own. */
+  static periodFor(
+    adminFrequency: 'daily' | 'weekly' | 'never',
+    memberFrequency: string | null | undefined,
+    isMonday: boolean,
+  ): DigestPeriod | null {
+    if (adminFrequency === 'never' || memberFrequency === 'never') return null;
+    const weekly = adminFrequency === 'weekly' || memberFrequency === 'weekly';
+    if (weekly) return isMonday ? 'weekly' : null;
+    return 'daily';
+  }
 
-    if (frequency === 'never') {
-      logger.info('Digest disabled by admin — skipping', {
-        module: 'DigestCron',
-      });
-      return;
-    }
-
-    const today = new Date();
-    const isMonday = today.getUTCDay() === 1;
-
-    // Weekly frequency: only send on Mondays
-    if (frequency === 'weekly' && !isMonday) {
-      return;
-    }
-
-    const days = frequency === 'weekly' ? 7 : 1;
-    logger.info(`Starting ${frequency} digest run`, { module: 'DigestCron' });
-
+  async run(now = new Date()) {
+    if (this.running) return;
+    this.running = true;
+    const tally: Record<DigestOutcome | 'not_today', number> = {
+      sent: 0,
+      skipped: 0,
+      already_sent: 0,
+      failed: 0,
+      not_today: 0,
+    };
     try {
-      // All users with email_notifications on — digest frequency is platform-wide
-      const { data: users, error } = await this.admin
-        .from('user_profiles')
-        .select('id, email, username')
-        .eq('email_notifications', true)
-        .eq('is_deleted', false)
-        .eq('is_deactivated', false);
-
-      if (error) {
-        logger.error(`Failed to fetch ${frequency} digest users`, {
-          module: 'DigestCron',
-          error: error.message,
-        });
-        return;
+      const admin = await this.adminFrequency();
+      if (admin === 'never') {
+        logger.info('Digest turned off by admin', { module: 'DigestCron' });
+        return tally;
       }
-
-      if (!users || users.length === 0) {
-        logger.info(`No users for ${frequency} digest`, {
-          module: 'DigestCron',
-        });
-        return;
-      }
-
-      const since = new Date(
-        Date.now() - days * 24 * 60 * 60 * 1000,
-      ).toISOString();
-
-      let sent = 0;
-      let skipped = 0;
-
-      for (const user of users) {
-        try {
-          // Fetch undelivered in-app notifications since the period start
-          const { data: notifications } = await this.admin
-            .from('notifications')
-            .select('title, message, type, created_at')
-            .eq('user_id', user.id)
-            .eq('is_delivered', false)
-            .gte('created_at', since)
-            .order('created_at', { ascending: false })
-            .limit(20);
-
-          if (!notifications || notifications.length === 0) {
-            skipped++;
-            continue;
-          }
-
-          const period: 'Daily' | 'Weekly' =
-            frequency === 'weekly' ? 'Weekly' : 'Daily';
-          await this.emailService.sendDigestEmail(
-            user.email,
-            user.username || 'Friend',
-            period,
-            notifications.map((n: any) => ({
-              title: n.title,
-              message: n.message,
-            })),
-          );
-
-          // Mark those notifications as delivered so they don't appear in next digest
-          const notificationIds = notifications
-            .map((n: any) => n.id)
-            .filter(Boolean);
-          if (notificationIds.length > 0) {
-            await this.admin
-              .from('notifications')
-              .update({
-                is_delivered: true,
-                delivered_at: new Date().toISOString(),
-              })
-              .in('id', notificationIds);
-          }
-
-          sent++;
-        } catch (userError: any) {
-          logger.warn(`Digest failed for user ${user.id}`, {
-            module: 'DigestCron',
-            error: userError.message,
-          });
+      const isMonday = now.getUTCDay() === 1;
+      const members = await this.digest.recipients();
+      for (const member of members) {
+        const period = DigestCronJobs.periodFor(admin, member.digest_frequency, isMonday);
+        if (!period) {
+          tally.not_today++;
+          continue;
         }
+        const outcome = await this.digest.send(member, period);
+        tally[outcome]++;
+        if (outcome === 'sent') await new Promise((r) => setTimeout(r, DIGEST_SEND_GAP_MS));
       }
-
-      logger.info(`${frequency} digest complete`, {
+      logger.info('Digest run complete', { module: 'DigestCron', members: members.length, ...tally });
+      return tally;
+    } catch (err) {
+      logger.error('Digest run failed', {
         module: 'DigestCron',
-        total: users.length,
-        sent,
-        skipped,
+        error: err instanceof Error ? err.message : String(err),
       });
-    } catch (err: any) {
-      logger.error(`${frequency} digest run failed`, {
-        module: 'DigestCron',
-        error: err.message,
-      });
+      return tally;
+    } finally {
+      this.running = false;
     }
   }
 }

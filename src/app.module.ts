@@ -20,6 +20,7 @@ import { ReferralModule } from './modules/referral/referral.module';
 import { MessagingModule } from './modules/messaging/messaging.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
 import { FeedsModule } from './modules/feeds/feeds.module';
+import { DigestModule } from './modules/digest/digest.module';
 import { AdminModule } from './modules/admin/admin.module';
 import { RedisModule } from './common/services/redis.module';
 import { CompaniesModule } from './modules/companies/companies.module';
@@ -85,6 +86,7 @@ import { AnalyticsModule } from './modules/analytics/analytics.module';
     CompaniesModule,
     GeoModule,
     AgentsModule,
+    DigestModule,
   ],
   controllers: [AppController],
   providers: [
