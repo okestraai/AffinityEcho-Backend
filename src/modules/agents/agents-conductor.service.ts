@@ -310,7 +310,7 @@ export class AgentsConductorService {
   // What a run did, newest first, with the account each action was taken as.
   async listActions(runId: string, limit = 50) {
     const { rows } = await getPool().query(
-      `SELECT a.id, a.agent, a.action, a.target_type, a.created_id, a.status, a.error, a.preview, a.created_at,
+      `SELECT a.id, a.agent, a.action, a.target_type, a.created_id, a.status, a.error, a.preview, a.created_at, a.news_theme,
               p.username AS persona_username
          FROM agent_actions a LEFT JOIN user_profiles p ON p.id = a.persona_id
         WHERE a.run_id = $1 ORDER BY a.created_at DESC LIMIT $2`,

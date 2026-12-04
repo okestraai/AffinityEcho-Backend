@@ -6,6 +6,7 @@ import {
   followUpDelays,
   isBusy,
   nearDuplicate,
+  newsyTell,
   rankForums,
   replyAllowed,
 } from '../../modules/agents/agents-workers.service';
@@ -94,17 +95,46 @@ describe('AgentsWorkersService', () => {
     }
   });
 
-  it("offers the News agent's themes and notes on the action which one the topic used", async () => {
-    const themes = [{ rank: 1, title: 'RTO mandates', category: 'work', summary: '', angle: 'How are commutes going?', sourceCount: 4 }];
-    const news = { offer: jest.fn().mockResolvedValue(themes), block: jest.fn(() => 'Things people are talking about today (optional): RTO') };
+  const withNews = (assignment: any) => {
+    const news = { assign: jest.fn().mockResolvedValue(assignment) };
     const s = new AgentsWorkersService(createMockConfigService({}) as any, context, llm, api, queue, conductor, undefined, news as any);
     s.rng = () => 0.99;
     jest.spyOn(s as any, 'pause').mockResolvedValue(undefined);
-    llm.json.mockResolvedValue({ title: 'Back in the office 4 days', content: 'My commute doubled.', tags: [], theme: 0 });
+    return { s, news };
+  };
+  const rto = { theme: { rank: 1, title: 'RTO mandates', category: 'work', summary: '', angle: 'How are commutes going?', sourceCount: 4 }, mode: 'ripple', brief: "What is on people's minds this week, and on yours: RTO mandates." };
+
+  it('writes a topic around the assigned news theme and records the theme on the action', async () => {
+    const { s, news } = withNews(rto);
+    llm.json.mockResolvedValue({ title: 'Back in the office 4 days', content: 'My commute doubled and I miss my dog.', tags: [] });
     await s.run(job('forum'), AGENTS_DEFAULTS);
-    expect(news.offer).toHaveBeenCalledWith(AGENTS_DEFAULTS, 'topic', expect.any(Function), expect.stringContaining('Wellbeing'));
-    expect(llm.json.mock.calls[0][1]).toContain('Things people are talking about today (optional)');
-    expect(inserts[0].preview).toBe('Back in the office 4 days · theme: RTO mandates');
+    expect(news.assign).toHaveBeenCalledWith(AGENTS_DEFAULTS, expect.any(Function), expect.stringContaining('Wellbeing'));
+    expect(llm.json.mock.calls[0][1]).toContain("What is on people's minds this week, and on yours: RTO mandates.");
+    expect(inserts[0]).toMatchObject({ status: 'done', preview: 'Back in the office 4 days', news_theme: 'RTO mandates' });
+  });
+
+  it('redrafts a post that reads like news commentary, and skips it if the redraft does too', async () => {
+    const { s } = withNews(rto);
+    llm.json
+      .mockResolvedValueOnce({ content: 'In light of the recent return-to-office news, how is everyone coping? Thoughts?' })
+      .mockResolvedValueOnce({ content: 'First week back in the office four days. Packed lunch, forgot my badge, survived.' });
+    await s.run(job('feed'), AGENTS_DEFAULTS);
+    expect(llm.json).toHaveBeenCalledTimes(2);
+    expect(llm.json.mock.calls[1][1]).toContain('read like commentary on the news ("In light of")');
+    expect(inserts[0]).toMatchObject({ status: 'done', news_theme: 'RTO mandates' });
+
+    inserts.length = 0;
+    llm.json.mockReset().mockResolvedValue({ content: 'According to the headlines, offices are filling up again.' });
+    await s.run(job('feed'), AGENTS_DEFAULTS);
+    expect(inserts[0]).toMatchObject({ status: 'skipped', error: 'Read like news commentary twice: "headlines"' });
+  });
+
+  it('leaves content without an assigned theme on the usual subjects', async () => {
+    const { s } = withNews(null);
+    llm.json.mockResolvedValue({ content: 'Made soup for the week. Small win.' });
+    await s.run(job('feed'), AGENTS_DEFAULTS);
+    expect(llm.json.mock.calls[0][1]).toContain('Subject area this time:');
+    expect(inserts[0]).not.toHaveProperty('news_theme');
   });
 
   it('starts topics in the quietest forum the cast can reach', async () => {
@@ -376,5 +406,37 @@ describe('writing like a person', () => {
   it('skips toggles already done and never follows on a view alone', () => {
     const act = { memberId: 'a', item: { kind: 'post' as const, id: 'p1', authorId: 'b', text: '' }, reaction: null, like: true, bookmark: false, follow: true, join: false };
     expect(actsFor(act, new Set(['p1:like'])).map((a) => a.action)).toEqual(['view']);
+  });
+});
+
+describe('newsyTell', () => {
+  it('catches posts written about the news instead of lived', () => {
+    for (const t of [
+      'In light of the layoffs, how is everyone?',
+      'With the recent changes to visas, I am worried.',
+      'Amid all of this, I am tired.',
+      'As we navigate these uncertain times',
+      "In today's economy nothing is safe",
+      'Saw the news about the jobs report',
+      'The headlines this week are wild',
+      'Experts say burnout is rising',
+      'According to a new survey',
+      "Let's discuss pay transparency",
+      "It's important to remember our rights",
+      'Has this sparked a debate at your work?',
+      'Office four days a week now. Thoughts?',
+      'What are your thoughts on this?',
+    ])
+      expect(newsyTell(t)).not.toBeNull();
+  });
+
+  it('passes ordinary first-person posts', () => {
+    for (const t of [
+      'My manager emailed about office days again. Packed my lunch at 6am like it is 2019.',
+      'Told my mom I might not get the raise this year. She asked if I was eating enough.',
+      'Anyone else renewing a visa this month? My appointment got moved twice.',
+      'Not pushing for a promotion right now with everyone getting cut. Just keeping my head down.',
+    ])
+      expect(newsyTell(t)).toBeNull();
   });
 });

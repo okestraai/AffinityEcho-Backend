@@ -53,7 +53,7 @@ export type NewsCategory = (typeof NEWS_CATEGORIES)[number];
 
 export interface NewsSettings {
   enabled: boolean;
-  // Share of new topics, Nooks and posts that are offered today's themes (0 to 1).
+  // News influence: share of new topics, Nooks and posts written around one of today's themes (0 to 1).
   share: number;
   // Theme categories the agents may be offered.
   categories: NewsCategory[];
@@ -78,7 +78,7 @@ export const AGENTS_DEFAULTS: AgentsSettings = {
   skip_spaces: ['Memorial University of Newfoundland', 'Staples Canada'],
   llm: 'vllm',
   tester_user_ids: [],
-  news: { enabled: true, share: 0.35, categories: [...NEWS_CATEGORIES] },
+  news: { enabled: true, share: 0.5, categories: [...NEWS_CATEGORIES] },
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

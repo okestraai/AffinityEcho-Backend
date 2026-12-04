@@ -31,8 +31,14 @@ export class AgentsController {
   @UseGuards(AdminGuard)
   @ApiOperation({ summary: "The News agent's latest themes and whether it is reading the news right now" })
   async newsThemes() {
-    const themes = await this.news.latest();
-    return { running: this.news.isRunning, themeDate: themes[0]?.themeDate ?? null, themes };
+    const [themes, uses, influence] = await Promise.all([this.news.latest(), this.news.usesToday(), this.news.influence()]);
+    return {
+      running: this.news.isRunning,
+      themeDate: themes[0]?.themeDate ?? null,
+      // Actual share of new topics, Nooks and posts written around a theme, against the setting.
+      influence,
+      themes: themes.map((t) => ({ ...t, usedToday: uses.get(t.title) ?? 0 })),
+    };
   }
 
   @Post('news/run')

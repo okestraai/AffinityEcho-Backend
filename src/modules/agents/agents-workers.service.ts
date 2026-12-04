@@ -20,7 +20,6 @@ import {
 } from './agents.constants';
 import { AgentsConductorService } from './agents-conductor.service';
 import { AgentsNewsService } from './agents-news.service';
-import { NewsTheme } from './agents-prompts';
 import {
   REACTIONS,
   ReplyPlan,
@@ -44,11 +43,9 @@ const MINUTE = 60 * 1000;
 const JOB_OPTS = { removeOnComplete: 500, removeOnFail: 500 };
 
 const pick = <T>(items: T[], rng: () => number = Math.random): T => items[Math.floor(rng() * items.length)];
-// The News agent's theme a draft says it used, noted on the action so admins can see it.
-const themeNote = (themes: NewsTheme[], out: any): string => {
-  const i = out?.theme;
-  return Number.isInteger(i) && themes[i] ? ` · theme: ${themes[i].title}` : '';
-};
+// What the News agent weighs a theme's fit against: the person's work, studies and interests.
+const personaContext = (m: CastMember) =>
+  [m.jobTitle, m.isStudent ? 'student university college campus' : '', ...((m as any).interests ?? [])].filter(Boolean).join(' ');
 const chance = (p: number) => Math.random() < p;
 const clip = (s: unknown, n: number) => String(s ?? '').trim().slice(0, n);
 const tagsOf = (v: unknown, max: number) =>
@@ -106,6 +103,34 @@ const overlap = (a: Set<string>, b: Set<string>) => {
   for (const w of a) if (b.has(w)) n++;
   return n < 6 ? 0 : n / Math.min(a.size, b.size);
 };
+// Phrasing that gives a post away as written about the news rather than lived: openers like "In light of",
+// talk of headlines and reports, sign-offs like "Thoughts?". Returns the phrase found, or null.
+const NEWSY: RegExp[] = [
+  /\bin light of\b/i,
+  /^\s*(with|given) (the )?(recent|latest|ongoing|current)\b/i,
+  /\bamid(st)?\b/i,
+  /\bas we navigate\b/i,
+  /\bin today'?s (world|climate|economy|landscape|environment)\b/i,
+  /\b(the|in the|on the) news\b/i,
+  /\bnews (about|that|of)\b/i,
+  /\bheadlines?\b/i,
+  /\b(reports?|studies|experts?) (say|says|show|shows|suggest|suggests)\b/i,
+  /\baccording to\b/i,
+  /\brecent (reports?|developments?|events?|announcements?|news)\b/i,
+  /\blet'?s (discuss|talk about|unpack)\b/i,
+  /\bit'?s (important|crucial|essential) to\b/i,
+  /\b(sparked|ignit(ed|es)) (a )?(debate|conversation|discussion)s?\b/i,
+  /\bthoughts\?\s*$/i,
+  /\bwhat are your thoughts\b/i,
+];
+export function newsyTell(text: string): string | null {
+  for (const re of NEWSY) {
+    const m = re.exec(String(text ?? ''));
+    if (m) return m[0].trim();
+  }
+  return null;
+}
+
 // Two short titles about the same thing: most words shared, measured against the longer one so a
 // title never "matches" a whole post body that happens to contain its words.
 const sameTitle = (a: Set<string>, b: Set<string>) => {
@@ -268,15 +293,19 @@ export class AgentsWorkersService {
   // Asks the model for new content, and once more if the draft retells something already posted.
   private async draft(prompt: { system: string; user: string }, settings: AgentsSettings, textOf: (out: any) => { title?: string; body: string }, recent: string[]) {
     let out = await this.llm.json<any>(prompt.system, prompt.user, { prefer: settings.llm });
-    let dup = nearDuplicate(textOf(out), recent);
-    if (dup) {
-      const retry = `${prompt.user}
-
-Your first idea was too close to something already posted: "${dup.slice(0, 160)}". Write about a completely different situation.`;
-      out = await this.llm.json<any>(prompt.system, retry, { prefer: settings.llm });
-      dup = nearDuplicate(textOf(out), recent);
+    const check = (o: any) => {
+      const t = textOf(o);
+      return { dup: nearDuplicate(t, recent), newsy: newsyTell(`${t.title ?? ''}\n${t.body}`) };
+    };
+    let { dup, newsy } = check(out);
+    if (dup || newsy) {
+      const note = dup
+        ? `Your first idea was too close to something already posted: "${dup.slice(0, 160)}". Write about a completely different situation.`
+        : `Your first draft read like commentary on the news ("${newsy}"). Write it as something from your own week, in your own words, the way a person posts.`;
+      out = await this.llm.json<any>(prompt.system, `${prompt.user}\n\n${note}`, { prefer: settings.llm });
+      ({ dup, newsy } = check(out));
     }
-    return { out, dup };
+    return { out, dup, newsy };
   }
 
   private where(space: string | null): string {
@@ -321,13 +350,15 @@ Your first idea was too close to something already posted: "${dup.slice(0, 160)}
 
     const voice = await this.context.voiceCard(member);
     const recent = [...(await this.context.recentTopicTitles(forum.id)), ...(await this.context.recentCreations())];
-    const themes = (await this.news?.offer(settings, 'topic', this.rng, `${forum.name} ${forum.description}`)) ?? [];
+    const news = (await this.news?.assign(settings, this.rng, `${personaContext(member)} ${forum.name} ${forum.description}`)) ?? null;
     const prompt = forumPrompt(
       member, voice, forum, this.where(forum.space), recent, pickStyle('topic', this.rng),
-      this.news?.block(themes, "the forum's purpose") ?? '',
+      news ? `${news.brief}
+Keep it within this forum's purpose.` : '',
     );
-    const { out, dup } = await this.draft(prompt, settings, (o) => ({ title: o?.title, body: String(o?.content ?? '') }), recent);
+    const { out, dup, newsy } = await this.draft(prompt, settings, (o) => ({ title: o?.title, body: String(o?.content ?? '') }), recent);
     if (dup) return this.log(job, member, 'create_topic', { status: 'skipped', targetType: 'forum', targetId: forum.id, error: `Too close to a recent post: ${dup.slice(0, 120)}` });
+    if (newsy) return this.log(job, member, 'create_topic', { status: 'skipped', targetType: 'forum', targetId: forum.id, error: `Read like news commentary twice: "${newsy}"`, newsTheme: news?.theme.title });
     const body: Record<string, unknown> = {
       title: clip(humanize(out?.title), 200),
       content: clip(humanize(out?.content), 5000),
@@ -338,12 +369,12 @@ Your first idea was too close to something already posted: "${dup.slice(0, 160)}
     if (forum.isOtherTopics && out?.label) body.label = clip(out.label, 40);
     if (!body.title || !body.content) throw new Error('The model returned an empty topic');
 
-    if (job.dryRun) return this.log(job, member, 'create_topic', { status: 'dry_run', targetType: 'forum', targetId: forum.id, preview: `${body.title}: ${body.content}${themeNote(themes, out)}` });
+    if (job.dryRun) return this.log(job, member, 'create_topic', { status: 'dry_run', targetType: 'forum', targetId: forum.id, preview: `${body.title}: ${body.content}`, newsTheme: news?.theme.title });
     // Company and Students forums need membership first, as in the app.
     if (forum.space) await this.api.call(member, 'POST', `/forum/${forum.id}/join`).catch(() => undefined);
     const created = await this.api.call(member, 'POST', '/forum/topics', body);
     const topicId = idOf(created);
-    await this.log(job, member, 'create_topic', { status: 'done', targetType: 'forum', targetId: forum.id, createdType: 'topic', createdId: topicId, preview: `${body.title}${themeNote(themes, out)}` });
+    await this.log(job, member, 'create_topic', { status: 'done', targetType: 'forum', targetId: forum.id, createdType: 'topic', createdId: topicId, preview: String(body.title), newsTheme: news?.theme.title });
     if (topicId) await this.queueReplies(job, settings, { type: 'topic', id: topicId }, 1 + Math.floor(this.rng() * 4), FOLLOW_UP_CAP_MS);
   }
 
@@ -362,13 +393,14 @@ Your first idea was too close to something already posted: "${dup.slice(0, 160)}
 
     const voice = await this.context.voiceCard(member);
     const recent = await this.context.recentCreations();
-    const themes = (await this.news?.offer(settings, 'nook', this.rng)) ?? [];
+    const news = (await this.news?.assign(settings, this.rng, personaContext(member))) ?? null;
     const prompt = nookPrompt(
       member, voice, this.where(space), hours, recent, pickStyle('nook', this.rng), pickSubject(this.rng),
-      this.news?.block(themes) ?? '',
+      news?.brief ?? '',
     );
-    const { out, dup } = await this.draft(prompt, settings, (o) => ({ title: o?.title, body: String(o?.description ?? '') }), recent);
+    const { out, dup, newsy } = await this.draft(prompt, settings, (o) => ({ title: o?.title, body: String(o?.description ?? '') }), recent);
     if (dup) return this.log(job, member, 'create_nook', { status: 'skipped', error: `Too close to a recent post: ${dup.slice(0, 120)}` });
+    if (newsy) return this.log(job, member, 'create_nook', { status: 'skipped', error: `Read like news commentary twice: "${newsy}"`, newsTheme: news?.theme.title });
     const urgency = ['low', 'medium', 'high'].includes(out?.urgency) ? out.urgency : 'medium';
     const body = {
       title: clip(humanize(out?.title), 200),
@@ -381,10 +413,10 @@ Your first idea was too close to something already posted: "${dup.slice(0, 160)}
     };
     if (!body.title || !body.description) throw new Error('The model returned an empty Nook');
 
-    if (job.dryRun) return this.log(job, member, 'create_nook', { status: 'dry_run', preview: `${body.title} (${hours}h): ${body.description}${themeNote(themes, out)}` });
+    if (job.dryRun) return this.log(job, member, 'create_nook', { status: 'dry_run', preview: `${body.title} (${hours}h): ${body.description}`, newsTheme: news?.theme.title });
     const created = await this.api.call(member, 'POST', '/nooks', body);
     const nookId = idOf(created);
-    await this.log(job, member, 'create_nook', { status: 'done', createdType: 'nook', createdId: nookId, preview: `${body.title} (${hours}h)${themeNote(themes, out)}` });
+    await this.log(job, member, 'create_nook', { status: 'done', createdType: 'nook', createdId: nookId, preview: `${body.title} (${hours}h)`, newsTheme: news?.theme.title });
     if (!nookId) return;
     // Others drop in over the Nook's life (at most 6 hours of it), before it disappears.
     const life = Math.max(10, Math.min(hours * 60 - 10, 6 * 60)) * MINUTE;
@@ -400,13 +432,14 @@ Your first idea was too close to something already posted: "${dup.slice(0, 160)}
     const space = roll < 0.7 ? null : member.isStudent && roll > 0.9 ? 'Students' : member.company;
     const voice = await this.context.voiceCard(member);
     const recent = await this.context.recentCreations();
-    const themes = (await this.news?.offer(settings, 'post', this.rng)) ?? [];
+    const news = (await this.news?.assign(settings, this.rng, personaContext(member))) ?? null;
     const prompt = feedPrompt(
       member, voice, this.where(space), recent, pickStyle('post', this.rng), pickSubject(this.rng),
-      this.news?.block(themes) ?? '',
+      news?.brief ?? '',
     );
-    const { out, dup } = await this.draft(prompt, settings, (o) => ({ body: String(o?.content ?? '') }), recent);
+    const { out, dup, newsy } = await this.draft(prompt, settings, (o) => ({ body: String(o?.content ?? '') }), recent);
     if (dup) return this.log(job, member, 'create_post', { status: 'skipped', error: `Too close to a recent post: ${dup.slice(0, 120)}` });
+    if (newsy) return this.log(job, member, 'create_post', { status: 'skipped', error: `Read like news commentary twice: "${newsy}"`, newsTheme: news?.theme.title });
     const body = {
       content: clip(humanize(out?.content), 5000),
       visibility: space ? 'company' : 'global',
@@ -415,10 +448,10 @@ Your first idea was too close to something already posted: "${dup.slice(0, 160)}
       tags: tagsOf(out?.tags, 3),
     };
     if (!body.content) throw new Error('The model returned an empty post');
-    if (job.dryRun) return this.log(job, member, 'create_post', { status: 'dry_run', preview: `${body.content}${themeNote(themes, out)}` });
+    if (job.dryRun) return this.log(job, member, 'create_post', { status: 'dry_run', preview: body.content, newsTheme: news?.theme.title });
     const created = await this.api.call(member, 'POST', '/feeds/posts', body);
     const postId = idOf(created);
-    await this.log(job, member, 'create_post', { status: 'done', createdType: 'post', createdId: postId, preview: `${body.content.slice(0, 200)}${themeNote(themes, out)}` });
+    await this.log(job, member, 'create_post', { status: 'done', createdType: 'post', createdId: postId, preview: body.content.slice(0, 200), newsTheme: news?.theme.title });
     if (postId) await this.queueReplies(job, settings, { type: 'post', id: postId }, 1 + Math.floor(this.rng() * 4), FOLLOW_UP_CAP_MS);
   }
 
@@ -614,6 +647,8 @@ Your first idea was too close to something already posted: "${dup.slice(0, 160)}
       createdId?: string | null;
       error?: string;
       preview?: string | null;
+      // The News agent theme this creation was written around, if any.
+      newsTheme?: string | null;
     },
   ) {
     const { error } = await this.admin.from('agent_actions').insert({
@@ -628,6 +663,7 @@ Your first idea was too close to something already posted: "${dup.slice(0, 160)}
       status: entry.status,
       error: entry.error ? entry.error.slice(0, 1000) : null,
       preview: entry.preview ? String(entry.preview).slice(0, 600) : null,
+      ...(entry.newsTheme ? { news_theme: entry.newsTheme.slice(0, 200) } : {}),
     });
     if (error) this.logger.warn(`Could not log agent action: ${error.message}`);
   }

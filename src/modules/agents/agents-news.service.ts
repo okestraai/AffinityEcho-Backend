@@ -3,7 +3,7 @@ import { Cron } from '@nestjs/schedule';
 import { getPool } from '../../database/pg-client';
 import { AgentsLlmClient } from './agents-llm.client';
 import { AgentsSettings, NEWS_CATEGORIES, agentsSettings } from './agents-settings';
-import { Headline, NewsTheme, newsThemesPrompt, pickThemes, trendingBlock } from './agents-prompts';
+import { Headline, NewsMode, NewsTheme, newsBrief, newsThemesPrompt, pickNewsMode, pickThemes } from './agents-prompts';
 import { NEWS_SOURCES, NewsSource } from './news-sources';
 
 export interface FeedItem {
@@ -20,6 +20,8 @@ const KEEP_THEMES = 12;
 const FETCH_TIMEOUT_MS = 15_000;
 const CONCURRENCY = 6;
 const CACHE_MS = 10 * 60 * 1000;
+// Most new topics, Nooks and posts one theme gets in a day, so the news touches many stories, not one.
+export const MAX_PER_THEME = 3;
 
 const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', '#39': "'" };
 
@@ -158,7 +160,7 @@ export function rankThemes(drafts: DraftTheme[], headlines: Headline[]): RankedT
 }
 
 // News agent: each morning it reads ~50 public news sources, groups the day's headlines into themes,
-// and offers a few of them to the forum, Nook and feed agents, which may use one or ignore them.
+// and assigns one to a set share of the forum, Nook and feed agents' new content (the news influence).
 @Injectable()
 export class AgentsNewsService {
   private readonly logger = new Logger(AgentsNewsService.name);
@@ -300,27 +302,65 @@ export class AgentsNewsService {
     }
   }
 
-  /**
-   * Themes to offer one creation, or none. Only a share of creations get any, so most content keeps the
-   * usual subject rotation; Nooks (rooms about right now) get a larger share.
-   */
-  async offer(
-    settings: AgentsSettings,
-    kind: 'topic' | 'nook' | 'post',
-    rng: () => number = Math.random,
-    context = '',
-  ): Promise<NewsTheme[]> {
-    const news = settings.news;
-    if (!news?.enabled) return [];
-    const share = Math.min(1, kind === 'nook' ? news.share * 1.5 : news.share);
-    if (rng() >= share) return [];
-    const allowed = (await this.themes()).filter((t) => news.categories.includes(t.category as any));
-    return pickThemes(allowed, rng, context);
+  /** How many creations used each theme today (titles), so no story takes over the day. */
+  async usesToday(): Promise<Map<string, number>> {
+    try {
+      const { rows } = await getPool().query(
+        `SELECT news_theme, count(*)::int AS n FROM agent_actions
+          WHERE news_theme IS NOT NULL AND created_at >= date_trunc('day', now())
+            AND status = 'done'
+          GROUP BY news_theme`,
+      );
+      return new Map(rows.map((r: any) => [r.news_theme, r.n]));
+    } catch {
+      return new Map();
+    }
   }
 
-  /** The optional prompt block for those themes (empty when there are none). */
-  block(themes: NewsTheme[], otherwise?: string): string {
-    return trendingBlock(themes, otherwise);
+  /**
+   * Whether this creation is written around one of today's themes. With probability `news.share` it is
+   * assigned a theme (balanced by today's use, at most MAX_PER_THEME each, and by fit with the person and
+   * place) plus a way of connecting to it; otherwise null and the usual subject rotation applies.
+   */
+  async assign(
+    settings: AgentsSettings,
+    rng: () => number = Math.random,
+    context = '',
+  ): Promise<NewsAssignment | null> {
+    const news = settings.news;
+    if (!news?.enabled || rng() >= news.share) return null;
+    const uses = await this.usesToday();
+    const open = (await this.themes()).filter(
+      (t) => news.categories.includes(t.category as any) && (uses.get(t.title) ?? 0) < MAX_PER_THEME,
+    );
+    const [theme] = pickThemes(open, rng, context, 1, (t) => uses.get(t.title) ?? 0);
+    if (!theme) return null;
+    const mode = pickNewsMode(rng);
+    return { theme, mode, brief: newsBrief(theme, mode) };
   }
+
+  /** Actual news influence: themed share of new topics, Nooks and posts, today and over 7 days. */
+  async influence() {
+    const { rows } = await getPool().query(
+      `SELECT count(*) FILTER (WHERE created_at >= date_trunc('day', now()))::int AS total_today,
+              count(*) FILTER (WHERE created_at >= date_trunc('day', now()) AND news_theme IS NOT NULL)::int AS themed_today,
+              count(*)::int AS total_7d,
+              count(*) FILTER (WHERE news_theme IS NOT NULL)::int AS themed_7d
+         FROM agent_actions
+        WHERE action IN ('create_topic', 'create_nook', 'create_post') AND status = 'done'
+          AND created_at >= now() - interval '7 days'`,
+    );
+    const r: any = rows[0] ?? {};
+    return {
+      today: { themed: r.themed_today ?? 0, total: r.total_today ?? 0 },
+      last7: { themed: r.themed_7d ?? 0, total: r.total_7d ?? 0 },
+    };
+  }
+}
+
+export interface NewsAssignment {
+  theme: NewsTheme;
+  mode: NewsMode;
+  brief: string;
 }
 

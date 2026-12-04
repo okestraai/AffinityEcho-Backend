@@ -173,9 +173,8 @@ export function nookPrompt(
     user: `${persona(member, voice)}
 
 Open a Nook: a temporary room that disappears in ${hours} hour${hours === 1 ? '' : 's'}, in ${where}. Nooks are for timely, candid conversations people want to have now (something that happened today, a decision this week, a feeling right now).
-Subject area this time: ${subject}.
+${trending || `Subject area this time: ${subject}.`}
 ${avoidBlock(recentTitles, 'Already posted recently across the community.')}
-${trending}
 
 The description is the first thing people read in the room, written as you, about what is on your mind right now.
 ${styleLine(style)} (This is the description length.)
@@ -197,9 +196,8 @@ export function feedPrompt(
     user: `${persona(member, voice)}
 
 Write a feed post for ${where}. Feed posts are short updates: a reflection, a win, a vent, a question to the community, something you learned, or a resource described in words (no links).
-Subject area this time: ${subject}.
+${trending || `Subject area this time: ${subject}.`}
 ${avoidBlock(recentSnippets, 'Already posted recently across the community.')}
-${trending}
 
 ${styleLine(style)}
 JSON: {"content": "the post", "tags": ["1-3 lowercase words"], "anonymous": true or false}`,
@@ -414,13 +412,20 @@ JSON: {"themes": [{"title": "...", "category": "...", "summary": "...", "angle":
 }
 
 // Three of today's themes for one creation, favouring higher-ranked ones and ones that fit the place.
-export function pickThemes(themes: NewsTheme[], rng: () => number = Math.random, context = '', count = 3): NewsTheme[] {
+// Themes for a creation, sampled by rank, fit with the person and place, and how little they've been used today.
+export function pickThemes(
+  themes: NewsTheme[],
+  rng: () => number = Math.random,
+  context = '',
+  count = 3,
+  usesOf: (t: NewsTheme) => number = () => 0,
+): NewsTheme[] {
   const ctx = new Set(context.toLowerCase().split(/[^a-z]+/).filter((w) => w.length >= 4));
   const fits = (t: NewsTheme) =>
-    `${t.title} ${t.summary} ${t.category}`.toLowerCase().split(/[^a-z]+/).filter((w) => ctx.has(w)).length;
+    `${t.title} ${t.summary} ${t.angle} ${t.category}`.toLowerCase().split(/[^a-z]+/).filter((w) => ctx.has(w)).length;
   return themes
     .map((t) => {
-      const w = (1 / Math.max(1, t.rank)) * (1 + 2 * fits(t));
+      const w = ((1 / Math.sqrt(Math.max(1, t.rank))) * (1 + 2 * fits(t))) / (1 + usesOf(t)) ** 2;
       return { t, key: Math.log(Math.max(rng(), 1e-12)) / w };
     })
     .sort((a, b) => b.key - a.key)
@@ -428,11 +433,33 @@ export function pickThemes(themes: NewsTheme[], rng: () => number = Math.random,
     .map((x) => x.t);
 }
 
-// The optional block offered to the forum, Nook and feed agents.
-export function trendingBlock(themes: NewsTheme[], otherwise = 'the subject area above'): string {
-  if (!themes.length) return '';
-  return `Things people are talking about today (optional):
-${themes.map((t, i) => `[${i}] ${t.title}: ${t.angle}`).join('\n')}
-Use one only if this person would genuinely bring it up. If you do, write about how it touches your own work or life, as yourself. Do not summarise or quote the news, do not name real companies, politicians or other real people, no links, no partisan cheerleading. Otherwise ignore this list completely and write about ${otherwise}.
-Add "theme" to your JSON: the index of the theme you used, or null.`;
+// How a themed creation connects to the story, chosen in code so themed posts don't share one shape.
+export const NEWS_MODES = {
+  ripple:
+    'Something that happened in your own week because of this (an email from your manager, a change on your team, a bill, a conversation at school). Tell that moment. Never name your employer.',
+  mixed:
+    'You have mixed feelings about it, for a specific personal reason. Say what pulls you each way, in your own words.',
+  question:
+    'You are facing a concrete situation connected to it and want to hear how others are handling theirs. Describe your situation first, then ask.',
+  overheard:
+    'A conversation you had about it with a coworker, a friend or someone in your family, and what stuck with you afterwards.',
+  passing:
+    'The post is mostly about your own life right now; this comes up in one clause only, the way people mention what is in the air (for example "...and with all the layoff talk, I am not pushing for a raise yet").',
+} as const;
+export type NewsMode = keyof typeof NEWS_MODES;
+
+export function pickNewsMode(rng: () => number = Math.random): NewsMode {
+  const modes = Object.keys(NEWS_MODES) as NewsMode[];
+  return modes[Math.floor(rng() * modes.length)];
+}
+
+// A private brief: what is in the air this week, and how this person relates to it. It never reads as
+// "news", so the writing comes out as someone's week rather than commentary on a story.
+export function newsBrief(theme: NewsTheme, mode: NewsMode): string {
+  const political = theme.category === 'politics' || theme.category === 'law';
+  return `What is on people's minds this week, and on yours: ${theme.title}. ${theme.summary}
+The personal side of it: ${theme.angle}
+How it shows up in what you write: ${NEWS_MODES[mode]}
+These lines are private notes for you: never reuse their wording, write it fresh in your own voice.
+Write as yourself, a person, not a reporter or a commentator. Include one specific, ordinary detail from your own life. Never summarise the story, never mention news, headlines, articles, reports or sources, never quote anything, and use no numbers or statistics from the coverage. Do not name any real company, brand, politician, official or public figure. No links.${political ? '\nKeep it to how this touches your daily life, your worries or your family; do not take a political side, name a party or tell anyone how to vote.' : ''}`;
 }

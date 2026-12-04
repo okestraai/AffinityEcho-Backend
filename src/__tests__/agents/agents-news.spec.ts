@@ -9,7 +9,7 @@ import {
 } from '../../modules/agents/agents-news.service';
 import { NEWS_SOURCES, NewsSource } from '../../modules/agents/news-sources';
 import { AGENTS_DEFAULTS, checkAgentsSettings } from '../../modules/agents/agents-settings';
-import { feedPrompt, forumPrompt, newsThemesPrompt, pickThemes, trendingBlock } from '../../modules/agents/agents-prompts';
+import { NEWS_MODES, NewsMode, feedPrompt, forumPrompt, newsBrief, newsThemesPrompt, nookPrompt, pickNewsMode, pickThemes } from '../../modules/agents/agents-prompts';
 
 const NOW = Date.parse('2026-12-04T10:30:00Z');
 const hoursAgo = (h: number) => new Date(NOW - h * 3600000).toUTCString();
@@ -172,55 +172,106 @@ describe('AgentsNewsService', () => {
     expect(queries).toHaveLength(0);
   });
 
-  describe('offer', () => {
+  describe('assign', () => {
     const themes = [
-      { rank: 1, title: 'Layoffs', category: 'work', summary: '', angle: 'How secure is your job?', sourceCount: 6 },
-      { rank: 2, title: 'Election fight', category: 'politics', summary: '', angle: 'Talking politics at work?', sourceCount: 5 },
-      { rank: 3, title: 'H-1B audits', category: 'immigration', summary: '', angle: 'Visa worries?', sourceCount: 3 },
+      { rank: 1, title: 'Layoffs', category: 'work', summary: 'Hiring slowed.', angle: 'How secure is your job?', sourceCount: 6 },
+      { rank: 2, title: 'Election fight', category: 'politics', summary: 'Congress argues.', angle: 'Talking politics at work?', sourceCount: 5 },
+      { rank: 3, title: 'H-1B audits', category: 'immigration', summary: 'Visa checks.', angle: 'Visa worries?', sourceCount: 3 },
+      { rank: 4, title: 'Campus burnout', category: 'students', summary: 'Students stretched.', angle: 'How are finals going?', sourceCount: 3 },
     ];
-    const svc = () => {
+    const svc = (uses: Record<string, number> = {}) => {
       const s = new AgentsNewsService({} as any);
       jest.spyOn(s, 'latest').mockResolvedValue(themes as any);
+      jest.spyOn(s, 'usesToday').mockResolvedValue(new Map(Object.entries(uses)));
       return s;
     };
     const settings = (news: any = {}) => ({ ...AGENTS_DEFAULTS, news: { ...AGENTS_DEFAULTS.news, ...news } });
+    const seeded = (seed: number) => { let x = seed; return () => ((x = (x * 9301 + 49297) % 233280) / 233280); };
 
-    it('offers themes to only a share of creations, more for Nooks', async () => {
-      const s = svc();
-      expect(await s.offer(settings({ share: 0.35 }), 'post', () => 0.4)).toEqual([]);
-      expect((await s.offer(settings({ share: 0.35 }), 'nook', () => 0.4)).length).toBe(3); // 0.35 * 1.5
-      expect((await s.offer(settings({ share: 0.35 }), 'post', () => 0.1)).length).toBe(3);
+    it('defaults to 50% news influence', () => {
+      expect(AGENTS_DEFAULTS.news.share).toBe(0.5);
     });
 
-    it('offers nothing when switched off, and only allowed categories', async () => {
+    it('writes about the news at the set share, the same for topics, Nooks and posts', async () => {
       const s = svc();
-      expect(await s.offer(settings({ enabled: false, share: 1 }), 'post', () => 0)).toEqual([]);
-      const out = await s.offer(settings({ share: 1, categories: ['work', 'immigration'] }), 'post', () => 0.5);
-      expect(out.map((t) => t.category).sort()).toEqual(['immigration', 'work']);
+      for (const [share, lo, hi] of [[0.5, 450, 550], [0, 0, 0], [1, 1000, 1000]] as const) {
+        const rng = seeded(7);
+        let themed = 0;
+        for (let i = 0; i < 1000; i++) if (await s.assign(settings({ share }), rng)) themed++;
+        expect(themed).toBeGreaterThanOrEqual(lo);
+        expect(themed).toBeLessThanOrEqual(hi);
+      }
+    });
+
+    it('gives one theme with a way into it, never more than 3 uses of a theme a day', async () => {
+      const s = svc({ Layoffs: 3, 'Election fight': 3, 'H-1B audits': 3 });
+      for (let i = 0; i < 50; i++) {
+        const a = await s.assign(settings({ share: 1 }), seeded(i + 1));
+        expect(a!.theme.title).toBe('Campus burnout');
+        expect(a!.brief).toContain('Campus burnout');
+      }
+      expect(await svc({ Layoffs: 3, 'Election fight': 3, 'H-1B audits': 3, 'Campus burnout': 3 }).assign(settings({ share: 1 }), () => 0)).toBeNull();
+    });
+
+    it('respects switched-off news and allowed categories', async () => {
+      expect(await svc().assign(settings({ enabled: false, share: 1 }), () => 0)).toBeNull();
+      for (let i = 0; i < 30; i++) {
+        const a = await svc().assign(settings({ share: 1, categories: ['immigration'] }), seeded(i + 1));
+        expect(a!.theme.category).toBe('immigration');
+      }
+    });
+
+    it('matches themes to the person: a student is far likelier to get the campus story', async () => {
+      const count = async (context: string) => {
+        let n = 0;
+        for (let i = 0; i < 400; i++) if ((await svc().assign(settings({ share: 1 }), seeded(i + 3), context))!.theme.title === 'Campus burnout') n++;
+        return n;
+      };
+      expect(await count('student university college campus finals')).toBeGreaterThan(2 * (await count('Accountant')));
+    });
+
+    it('spreads the day across themes instead of piling onto the top one', async () => {
+      const used = { Layoffs: 2, 'Election fight': 0, 'H-1B audits': 0, 'Campus burnout': 0 };
+      let top = 0;
+      for (let i = 0; i < 300; i++) if ((await svc(used).assign(settings({ share: 1 }), seeded(i + 5)))!.theme.title === 'Layoffs') top++;
+      expect(top).toBeLessThan(60);
     });
   });
 });
 
 describe('News prompts', () => {
-  const themes = [{ rank: 1, title: 'RTO mandates', category: 'work', summary: '', angle: 'How are commutes going?', sourceCount: 4 }];
+  const theme = { rank: 1, title: 'RTO mandates', category: 'work', summary: 'More offices want people back.', angle: 'How are commutes going?', sourceCount: 4 };
+  const member: any = { username: 'a', jobTitle: '', company: null, country: 'US', isStudent: false };
+  const forum = { id: 'f', name: 'Career Growth', description: '', rules: [], space: null, isOtherTopics: false };
 
-  it('the themes are optional, personal, and never name real people or companies', () => {
-    const block = trendingBlock(themes);
-    expect(block).toContain('(optional)');
-    expect(block).toContain('[0] RTO mandates: How are commutes going?');
-    expect(block).toMatch(/do not name real companies, politicians or other real people/);
-    expect(block).toMatch(/no links/);
-    expect(block).toMatch(/Otherwise ignore this list/);
-    expect(trendingBlock([])).toBe('');
+  it('briefs the person privately, as their own week, never as news', () => {
+    const brief = newsBrief(theme, 'ripple');
+    expect(brief).toContain("What is on people's minds this week, and on yours: RTO mandates.");
+    expect(brief).toContain(NEWS_MODES.ripple);
+    expect(brief).not.toMatch(/optional/i);
+    expect(brief).toMatch(/not a reporter/);
+    expect(brief).toMatch(/never mention news, headlines, articles, reports or sources/);
+    expect(brief).toMatch(/no numbers or statistics/);
+    expect(brief).toMatch(/Do not name any real company, brand, politician/);
+    expect(brief).not.toMatch(/political side/);
+    expect(newsBrief({ ...theme, category: 'politics' }, 'mixed')).toMatch(/do not take a political side/);
   });
 
-  it('reaches the forum and feed prompts only when offered', () => {
-    const member: any = { username: 'a', jobTitle: '', company: null, country: 'US', isStudent: false };
-    const forum = { id: 'f', name: 'Career Growth', description: '', rules: [], space: null, isOtherTopics: false };
-    expect(forumPrompt(member, 'v', forum, 'Global', []).user).not.toContain('Things people are talking about');
-    expect(forumPrompt(member, 'v', forum, 'Global', [], undefined, trendingBlock(themes, "the forum's purpose")).user)
-      .toContain("write about the forum's purpose");
-    expect(feedPrompt(member, 'v', 'Global', [], undefined, undefined, trendingBlock(themes)).user).toContain('RTO mandates');
+  it('rotates how a post connects to the story', () => {
+    const seen = new Set<NewsMode>();
+    let x = 1;
+    for (let i = 0; i < 200; i++) seen.add(pickNewsMode(() => ((x = (x * 9301 + 49297) % 233280) / 233280)));
+    expect([...seen].sort()).toEqual(Object.keys(NEWS_MODES).sort());
+  });
+
+  it('replaces the usual subject for Nooks and posts, and sits within the forum for topics', () => {
+    const brief = newsBrief(theme, 'question');
+    const feed = feedPrompt(member, 'v', 'Global', [], undefined, 'money, bills or saving', brief).user;
+    expect(feed).toContain('RTO mandates');
+    expect(feed).not.toContain('Subject area this time');
+    expect(feedPrompt(member, 'v', 'Global', [], undefined, 'money, bills or saving').user).toContain('Subject area this time: money, bills or saving.');
+    expect(nookPrompt(member, 'v', 'Global', 4, [], undefined, 'x', brief).user).not.toContain('Subject area this time');
+    expect(forumPrompt(member, 'v', forum, 'Global', [], undefined, brief).user).toContain('RTO mandates');
   });
 
   it('prefers themes that fit the forum', () => {
