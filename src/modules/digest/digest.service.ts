@@ -281,56 +281,67 @@ export class DigestService {
     );
   }
 
+  /** Emails a built digest. The subject is the one members get; a preview also shows it in the body. */
+  private async deliver(user: DigestRecipient, content: DigestContent, period: DigestPeriod, preview = false) {
+    const subject = this.subject(content, period);
+    await this.email.sendDigestEmail(user.email, subject, {
+      username: user.username || 'there',
+      period,
+      ...content,
+      previewSubject: preview ? subject : null,
+      appUrl: this.link('/dashboard', period),
+      notificationsUrl: this.link('/dashboard/notifications', period),
+      appStoreUrl: STORE_LINKS.ios,
+      playStoreUrl: STORE_LINKS.android,
+      badgeBaseUrl: this.appUrl,
+      settingsUrl: this.link('/dashboard/profile', period).replace('?', '?tab=settings&'),
+      unsubscribeUrl: this.unsubscribeUrl(user.id),
+    });
+    return subject;
+  }
+
+  /** Emails an admin the digest they would get today, without claiming or recording it. */
+  async preview(user: DigestRecipient, period: DigestPeriod, now = Date.now()) {
+    const content = await this.build(user, period, now);
+    const subject = await this.deliver(user, content, period, true);
+    return { subject, items: content.topics.length + content.posts.length + content.nooks.length };
+  }
+
   /**
-   * Builds and emails one member's digest. Scheduled sends are claimed per day so a member
-   * never gets two; a preview (to an admin, about themselves) is neither claimed nor recorded.
+   * Builds and emails one member's digest, claimed per day so a member never gets two.
    */
   async send(
     user: DigestRecipient,
     period: DigestPeriod,
-    opts: { preview?: boolean; now?: number } = {},
+    opts: { now?: number } = {},
   ): Promise<DigestOutcome> {
-    if (!opts.preview && isAgentAccount(user.email)) return 'skipped';
+    if (isAgentAccount(user.email)) return 'skipped';
     const now = opts.now ?? Date.now();
     const day = new Date(now).toISOString().slice(0, 10);
-    if (!opts.preview && !(await this.claim(user.id, day))) return 'already_sent';
+    if (!(await this.claim(user.id, day))) return 'already_sent';
 
     try {
       const content = await this.build(user, period, now);
       const items = [...content.topics, ...content.posts, ...content.nooks];
-      if (!opts.preview && items.length < MIN_ITEMS && content.activity.length === 0) {
+      if (items.length < MIN_ITEMS && content.activity.length === 0) {
         await this.finish(user.id, day, 'skipped');
         return 'skipped';
       }
 
-      await this.email.sendDigestEmail(user.email, this.subject(content, period), {
-        username: user.username || 'there',
-        period,
-        ...content,
-        appUrl: this.link('/dashboard', period),
-        notificationsUrl: this.link('/dashboard/notifications', period),
-        appStoreUrl: STORE_LINKS.ios,
-        playStoreUrl: STORE_LINKS.android,
-        badgeBaseUrl: this.appUrl,
-        settingsUrl: this.link('/dashboard/profile', period).replace('?', '?tab=settings&'),
-        unsubscribeUrl: this.unsubscribeUrl(user.id),
-      });
+      await this.deliver(user, content, period);
 
-      if (!opts.preview) {
-        await this.finish(user.id, day, 'sent', items.map((i) => i.id));
-        if (content.activity.length) {
-          await getPool().query(
-            `UPDATE notifications SET is_delivered = true, delivered_at = now() WHERE id = ANY($1::uuid[])`,
-            [content.activity.map((a) => a.id)],
-          );
-        }
+      await this.finish(user.id, day, 'sent', items.map((i) => i.id));
+      if (content.activity.length) {
+        await getPool().query(
+          `UPDATE notifications SET is_delivered = true, delivered_at = now() WHERE id = ANY($1::uuid[])`,
+          [content.activity.map((a) => a.id)],
+        );
       }
       return 'sent';
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       logger.warn('Digest send failed', { module: 'Digest', userId: user.id, error: message });
-      if (!opts.preview) await this.finish(user.id, day, 'failed', [], message).catch(() => undefined);
-      if (opts.preview) throw err;
+      await this.finish(user.id, day, 'failed', [], message).catch(() => undefined);
       return 'failed';
     }
   }

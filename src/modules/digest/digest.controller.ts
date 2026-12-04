@@ -105,7 +105,7 @@ export class DigestController {
       [user.userId],
     );
     if (!rows[0]?.email) throw new NotFoundException('No email on this account');
-    await this.digest.send(rows[0], (period as 'daily' | 'weekly') || 'daily', { preview: true });
-    return { sentTo: rows[0].email };
+    const { subject, items } = await this.digest.preview(rows[0], (period as 'daily' | 'weekly') || 'daily');
+    return { sentTo: rows[0].email, subject, items };
   }
 }

@@ -180,11 +180,21 @@ describe('DigestService.send', () => {
     expect(email.sendDigestEmail).not.toHaveBeenCalled();
   });
 
-  it('a preview is neither claimed nor recorded', async () => {
-    const { service, email, queries } = setup({ topics: [topic('t1', 'a')] });
-    expect(await service.send(ME, 'daily', { now: NOW, preview: true })).toBe('sent');
-    expect(email.sendDigestEmail).toHaveBeenCalled();
+  it('a preview uses the real subject, shows it in the body, and is neither claimed nor recorded', async () => {
+    const { service, email, queries } = setup({ topics: [topic('t1', 'a'), topic('t2', 'b')], posts: [post('p1', 'c')] });
+    const result = await service.preview(ME, 'daily', NOW);
+    const expected = '"Topic t1" + 2 more conversations today';
+    expect(result).toEqual({ subject: expected, items: 3 });
+    const [, subject, data] = email.sendDigestEmail.mock.calls[0];
+    expect(subject).toBe(expected);
+    expect(data.previewSubject).toBe(expected);
     expect(queries.some((q) => q.sql.includes('email_digests') && !q.sql.includes('SELECT'))).toBe(false);
+  });
+
+  it('members never get the test subject box', async () => {
+    const { service, email } = setup({ topics: [topic('t1', 'a'), topic('t2', 'b')] });
+    await service.send(ME, 'daily', { now: NOW });
+    expect(email.sendDigestEmail.mock.calls[0][2].previewSubject).toBeNull();
   });
 });
 
@@ -244,5 +254,15 @@ describe('Digest template', () => {
     expect(html).toContain('src="https://app.test/badges/google-play.png"');
     expect(html).toContain('href="https://app.test/t1" target="_blank" style="display:inline-block');
     expect(html).toContain('Big week &lt;b&gt;');
+    expect(html).not.toContain('Test digest');
+  });
+
+  it('shows the subject line at the top of a test digest', async () => {
+    const html = await ejs.renderFile(
+      path.resolve(__dirname, '../../common/templates/emails/digest.ejs'),
+      { username: 'Sam', period: 'daily', appUrl: 'a', settingsUrl: 's', unsubscribeUrl: 'u', previewSubject: '"Asking for a raise" + 4 more conversations today' },
+    );
+    expect(html).toContain('Test digest &middot; subject line');
+    expect(html).toContain('&#34;Asking for a raise&#34; + 4 more conversations today');
   });
 });

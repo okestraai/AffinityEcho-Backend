@@ -43,6 +43,19 @@
       </div>
     </td></tr>
 
+    <% if (locals.previewSubject) { %>
+    <!-- Test sends only: members never see this box -->
+    <tr><td style="padding: 20px 32px 0;">
+      <table cellpadding="0" cellspacing="0" border="0" width="100%">
+      <tr><td style="background-color: #fffbeb; border: 1px dashed #f59e0b; border-radius: 8px; padding: 12px 14px;" bgcolor="#fffbeb">
+        <p style="margin: 0 0 4px; font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: #b45309;">Test digest &middot; subject line</p>
+        <p style="margin: 0; font-size: 15px; font-weight: 600; color: #111827;"><%= previewSubject %></p>
+        <p style="margin: 6px 0 0; font-size: 12px; color: #92400e;">This is the exact subject sent with this digest. Each member's subject is built the same way from the top item in their own digest.</p>
+      </td></tr>
+      </table>
+    </td></tr>
+    <% } %>
+
     <tr><td style="padding: 28px 32px 8px;">
 
       <% if (activityList.length) { %>
