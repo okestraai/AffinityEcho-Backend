@@ -12,6 +12,7 @@ import { isAgentAccount } from '../../common/utils/agent-account';
 import logger from '../../common/utils/logger.util';
 import { digestUnsubscribeToken } from './digest-token';
 import { EncryptionUtil } from '../../common/utils/encryption.util';
+import { AgentsCopywriterService, DigestCopy } from '../agents/agents-copywriter.service';
 
 export type DigestPeriod = 'daily' | 'weekly';
 
@@ -77,6 +78,7 @@ export class DigestService {
     private readonly spaces: SpacesService,
     private readonly email: EmailService,
     private readonly encryption: EncryptionUtil,
+    private readonly copywriter: AgentsCopywriterService,
   ) {}
 
   private get appUrl(): string {
@@ -163,7 +165,10 @@ export class DigestService {
 
   /** Builds one member's digest from the same feed they see in the app. */
   async build(user: DigestRecipient, period: DigestPeriod, now = Date.now()): Promise<DigestContent> {
-    const since = new Date(now - (period === 'weekly' ? 7 : 1) * 86400000);
+    // New means newer than both the window and the member's last digest, so nothing is told twice.
+    const window = now - (period === 'weekly' ? 7 : 1) * 86400000;
+    const last = await this.lastSentAt(user.id);
+    const since = new Date(Math.max(window, last ?? 0));
     const [topicRows, postRows, nookRows, sent, joined, viewer, activity] = await Promise.all([
       this.feedItems(user.id, ContentTypeFilter.TOPIC, 30),
       this.feedItems(user.id, ContentTypeFilter.POST, 30),
@@ -331,22 +336,84 @@ export class DigestService {
     return rows.length > 0;
   }
 
-  private async finish(userId: string, day: string, status: DigestOutcome, itemIds: string[] = [], error?: string) {
+  // Every parameter is cast: $3 is read both as the varchar column and against a text literal, and
+  // without the cast Postgres refuses the query ("inconsistent types deduced for parameter $3").
+  private async finish(
+    userId: string,
+    day: string,
+    status: DigestOutcome,
+    itemIds: string[] = [],
+    error?: string,
+    copy?: DigestCopy,
+  ) {
     await getPool().query(
-      `UPDATE email_digests SET status = $3, item_ids = $4::jsonb, error = $5,
-              sent_at = CASE WHEN $3 = 'sent' THEN now() ELSE sent_at END
-        WHERE user_id = $1 AND digest_date = $2`,
-      [userId, day, status, JSON.stringify(itemIds), error ?? null],
+      `UPDATE email_digests SET status = $3::varchar, item_ids = $4::jsonb, error = $5::text,
+              subject = $6::text, angle = $7::text, copy_source = $8::text,
+              sent_at = CASE WHEN $3::varchar = 'sent' THEN now() ELSE sent_at END
+        WHERE user_id = $1::uuid AND digest_date = $2::date`,
+      [userId, day, status, JSON.stringify(itemIds), error ?? null, copy?.subject ?? null, copy?.angle ?? null, copy?.source ?? null],
     );
   }
 
-  /** Emails a built digest and returns the subject it went out with. */
+  /** When this member's last digest went out; only content after it counts as new. */
+  private async lastSentAt(userId: string): Promise<number | null> {
+    const { rows } = await getPool().query(
+      `SELECT max(sent_at) AS at FROM email_digests WHERE user_id = $1 AND status = 'sent'`,
+      [userId],
+    );
+    return rows[0]?.at ? new Date(rows[0].at).getTime() : null;
+  }
+
+  private async recentSubjects(userId: string): Promise<string[]> {
+    const { rows } = await getPool().query(
+      `SELECT subject FROM email_digests WHERE user_id = $1 AND subject IS NOT NULL
+        ORDER BY digest_date DESC LIMIT 5`,
+      [userId],
+    );
+    return rows.map((r: any) => r.subject);
+  }
+
+  /**
+   * The Copywriter agent writes the subject, preview and opening line; the template subject is the
+   * fallback. The item the subject is about moves to the top of its section.
+   */
+  private async copyFor(user: DigestRecipient, content: DigestContent, period: DigestPeriod, name: string, now: number) {
+    const seed = `${user.id}:${new Date(now).toISOString().slice(0, 10)}`;
+    const fallback = this.subject(content, period, name, seed);
+    const items = [...content.topics, ...content.posts, ...content.nooks];
+    const copy = await this.copywriter.write({
+      userId: user.id,
+      name,
+      period,
+      items: items.map((it) => ({
+        kind: it.kind,
+        text: it.title || it.snippet,
+        forum: it.where,
+        replies: it.comments,
+        closesIn: it.closesIn,
+      })),
+      newReplies: content.activity.length,
+      recentSubjects: await this.recentSubjects(user.id),
+      fallback,
+      seed,
+    });
+    const lead = copy.lead != null ? items[copy.lead] : undefined;
+    if (lead) {
+      const section = lead.kind === 'topic' ? content.topics : lead.kind === 'post' ? content.posts : content.nooks;
+      section.splice(section.indexOf(lead), 1);
+      section.unshift(lead);
+    }
+    return copy;
+  }
+
+  /** Emails a built digest and returns the copy it went out with. */
   private async deliver(user: DigestRecipient, content: DigestContent, period: DigestPeriod, now = Date.now()) {
     const name = this.nameFor(user);
-    const subject = this.subject(content, period, name, `${user.id}:${new Date(now).toISOString().slice(0, 10)}`);
-    await this.email.sendDigestEmail(user.email, subject, {
+    const copy = await this.copyFor(user, content, period, name, now);
+    await this.email.sendDigestEmail(user.email, copy.subject, {
       username: name,
       period,
+      preheader: copy.preheader,
       ...content,
       appUrl: this.link('/dashboard', period),
       notificationsUrl: this.link('/dashboard/notifications', period),
@@ -356,14 +423,19 @@ export class DigestService {
       settingsUrl: this.link('/dashboard/profile', period).replace('?', '?tab=settings&'),
       unsubscribeUrl: this.unsubscribeUrl(user.id),
     });
-    return subject;
+    return copy;
   }
 
   /** Emails an admin the digest they would get today, without claiming or recording it. */
   async preview(user: DigestRecipient, period: DigestPeriod, now = Date.now()) {
     const content = await this.build(user, period, now);
-    const subject = await this.deliver(user, content, period, now);
-    return { subject, items: content.topics.length + content.posts.length + content.nooks.length };
+    const copy = await this.deliver(user, content, period, now);
+    return {
+      subject: copy.subject,
+      angle: copy.angle,
+      source: copy.source,
+      items: content.topics.length + content.posts.length + content.nooks.length,
+    };
   }
 
   /**
@@ -387,9 +459,9 @@ export class DigestService {
         return 'skipped';
       }
 
-      await this.deliver(user, content, period, now);
+      const copy = await this.deliver(user, content, period, now);
 
-      await this.finish(user.id, day, 'sent', items.map((i) => i.id));
+      await this.finish(user.id, day, 'sent', items.map((i) => i.id), undefined, copy);
       if (content.activity.length) {
         await getPool().query(
           `UPDATE notifications SET is_delivered = true, delivered_at = now() WHERE id = ANY($1::uuid[])`,

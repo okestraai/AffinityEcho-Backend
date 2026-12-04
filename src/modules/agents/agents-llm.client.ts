@@ -6,6 +6,8 @@ export interface LlmOptions {
   temperature?: number;
   // Preferred provider; the other is tried if it fails.
   prefer?: 'vllm' | 'together';
+  // Never send this request to Together (for prompts that carry member data).
+  vllmOnly?: boolean;
 }
 
 // Text generation for the activity agents: the self-hosted vLLM (free) or Together, each the
@@ -46,7 +48,7 @@ export class AgentsLlmClient {
     let lastError: unknown;
     for (const provider of order) {
       if (provider === 'vllm' && !this.vllmUrl) continue;
-      if (provider === 'together' && !this.togetherKey) continue;
+      if (provider === 'together' && (!this.togetherKey || options.vllmOnly)) continue;
       try {
         const text = await this.complete(provider, system, user, options);
         const parsed = parseLenientJson<T>(text);

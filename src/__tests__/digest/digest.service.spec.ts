@@ -40,11 +40,14 @@ const nook = (id: string, author: string, expiresInH: number) => ({
 function setup(opts: {
   topics?: any[]; posts?: any[]; nooks?: any[]; sentIds?: string[]; joined?: string[];
   activity?: any[]; claimed?: boolean; spaces?: string[]; recipients?: any[];
+  lastSentAt?: string; copy?: any;
 } = {}) {
   const queries: { sql: string; params: any[] }[] = [];
   const query = jest.fn(async (sql: string, params: any[] = []) => {
     queries.push({ sql, params });
     if (sql.includes('FROM user_profiles')) return { rows: opts.recipients ?? [] };
+    if (sql.includes('max(sent_at)')) return { rows: [{ at: opts.lastSentAt ?? null }] };
+    if (sql.includes('SELECT subject FROM email_digests')) return { rows: [] };
     if (sql.includes('SELECT item_ids')) return { rows: [{ item_ids: opts.sentIds ?? [] }] };
     if (sql.includes('FROM forum_members')) return { rows: (opts.joined ?? []).map((forum_id) => ({ forum_id })) };
     if (sql.includes('FROM notifications')) return { rows: opts.activity ?? [] };
@@ -69,8 +72,12 @@ function setup(opts: {
   };
   // Stored first names decrypt to the text after "enc:".
   const encryption = { decrypt: (v: string) => { if (!v.startsWith('enc:')) throw new Error('bad'); return v.slice(4); } };
-  const service = new DigestService(config as any, feeds as any, spaces as any, email as any, encryption as any);
-  return { service, feeds, email, queries };
+  // The Copywriter agent: by default it falls back to the template subject.
+  const copywriter = {
+    write: jest.fn(async (r: any) => opts.copy ?? { subject: r.fallback, angle: 'template', source: 'template' }),
+  };
+  const service = new DigestService(config as any, feeds as any, spaces as any, email as any, encryption as any, copywriter as any);
+  return { service, feeds, email, queries, copywriter };
 }
 
 describe('DigestService recipients', () => {
@@ -163,6 +170,45 @@ describe('DigestService.send', () => {
     expect(finish.params[2]).toBe('sent');
     expect(JSON.parse(finish.params[3])).toEqual(['t1', 't2']);
     expect(queries.some((q) => q.sql.includes('UPDATE notifications') && q.params[0][0] === 'nt1')).toBe(true);
+  });
+
+  it('records the outcome with casts Postgres accepts, plus the copy it went out with', async () => {
+    const { service, queries } = setup({ topics: [topic('t1', 'a'), topic('t2', 'b')] });
+    await service.send(ME, 'daily', { now: NOW });
+    const finish = queries.find((q) => q.sql.includes('UPDATE email_digests'))!;
+    // Without the casts Postgres rejects it: "inconsistent types deduced for parameter $3".
+    expect(finish.sql).toContain('status = $3::varchar');
+    expect(finish.sql).toContain("WHEN $3::varchar = 'sent'");
+    expect(finish.params.slice(5)).toEqual([expect.stringMatching(/^me, /), 'template', 'template']);
+  });
+
+  it('only counts content newer than the last digest, and skips when nothing is new', async () => {
+    // Yesterday's digest went out 1h ago; both topics are 2h old, so they were already covered.
+    const { service, email, queries } = setup({
+      topics: [topic('t1', 'a'), topic('t2', 'b')],
+      lastSentAt: hoursAgo(1),
+    });
+    expect(await service.send(ME, 'daily', { now: NOW })).toBe('skipped');
+    expect(email.sendDigestEmail).not.toHaveBeenCalled();
+    expect(queries.find((q) => q.sql.includes('UPDATE email_digests'))!.params[2]).toBe('skipped');
+  });
+
+  it("uses the Copywriter's subject and preview line, and puts its lead item first", async () => {
+    const { service, email, copywriter, queries } = setup({
+      topics: [topic('t1', 'a'), topic('t2', 'b')],
+      copy: { subject: 'me, would you push back here?', preheader: 'Two takes so far', lead: 1, angle: 'question', source: 'agent' },
+    });
+    expect(await service.send(ME, 'daily', { now: NOW })).toBe('sent');
+    const req = copywriter.write.mock.calls[0][0];
+    expect(req.name).toBe('me');
+    expect(req.items.map((i: any) => i.text)).toEqual(['Topic t1', 'Topic t2']);
+    expect(req.fallback).toMatch(/^me, /);
+    const [, subject, data] = email.sendDigestEmail.mock.calls[0];
+    expect(subject).toBe('me, would you push back here?');
+    expect(data.preheader).toBe('Two takes so far');
+    expect(data.topics.map((t: any) => t.id)).toEqual(['t2', 't1']);
+    const finish = queries.find((q) => q.sql.includes('UPDATE email_digests'))!;
+    expect(finish.params.slice(5)).toEqual(['me, would you push back here?', 'question', 'agent']);
   });
 
   it("doesn't send a second digest the same day", async () => {
@@ -291,5 +337,18 @@ describe('Digest template', () => {
     expect(html).toContain('href="https://app.test/t1" target="_blank" style="display:inline-block');
     expect(html).toContain('Big week &lt;b&gt;');
     expect(html).not.toContain('subject line');
+  });
+
+  it("shows the Copywriter's preview line and opening line when there are any", async () => {
+    const file = path.join(__dirname, '../../common/templates/emails/digest.ejs');
+    const base = {
+      username: 'Maria', period: 'daily', topics: [], posts: [], nooks: [], activity: [],
+      appUrl: 'a', settingsUrl: 's', unsubscribeUrl: 'u',
+    };
+    const html = await ejs.renderFile(file, { ...base, preheader: 'Five people shared what worked', intro: 'A pay conversation you might weigh in on.' });
+    expect(html).toContain('Five people shared what worked');
+    expect(html).toContain('Hi Maria,<br>A pay conversation you might weigh in on.');
+    const plain = await ejs.renderFile(file, base);
+    expect(plain).toContain("Hi Maria, here's what people are talking about.");
   });
 });

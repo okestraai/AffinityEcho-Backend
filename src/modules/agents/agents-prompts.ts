@@ -286,3 +286,83 @@ ${items.map((it, i) => `[${i}] (${it.kind}; reactions allowed: ${REACTIONS[it.ki
 JSON: {"decisions": [{"i": index, "reaction": one allowed reaction or null, "like": true/false (posts only), "bookmark": true/false (topics and posts only), "follow": true/false (follow the author, rarely), "join": true/false (nooks only)}]}`,
   };
 }
+
+// ---------------------------------------------------------------------------------------------
+// Copywriter agent: writes each real member's digest subject line. It never acts as a member.
+
+export const COPY_ANGLES = {
+  question: 'a curious question about the lead item that makes them want to answer it',
+  checkin: 'a warm check-in, like a colleague who saved something for them',
+  headline: 'a plain, newsy headline: say what is happening, no hype',
+  take: 'a "you would have a take on this" line that ties the item to their work or interests without naming either',
+  playful: 'light and a little witty, never silly or sarcastic',
+  comeback: 'a low-pressure welcome back for someone who has been away a while (no guilt, no "we miss you")',
+  replies: 'lead with people responding to them, then the conversation they will find',
+} as const;
+export type CopyAngle = keyof typeof COPY_ANGLES;
+
+export interface CopyBriefItem {
+  kind: 'topic' | 'post' | 'nook';
+  text: string;
+  forum: string | null;
+  replies: number;
+  closesIn?: string;
+}
+
+export interface CopyBrief {
+  period: 'daily' | 'weekly';
+  stage: 'new' | 'active' | 'lapsed' | 'dormant';
+  daysAway: number | null;
+  work: string[];
+  interests: string[];
+  forums: string[];
+  habits: string;
+  newReplies: number;
+  items: CopyBriefItem[];
+  recentSubjects: string[];
+  angles: CopyAngle[];
+}
+
+export function copywriterPrompt(brief: CopyBrief) {
+  const list = (v: string[]) => (v.length ? v.join('; ') : 'unknown');
+  return {
+    system: `You are the Copywriter for Affinity Echo, a community app where people talk honestly about work and life. You write the subject line and inbox preview of one member's ${brief.period} digest email. Your only goal is that this person opens the email because something in it is genuinely for them.
+
+The items were posted by OTHER members. The reader did not write them and did not live them: never say or suggest "you" did what an item describes. Invite the reader to read, relate, or weigh in.
+
+Rules for every subject:
+- The email system puts the reader's first name and a comma in front of your subject ("<first name>, " + your text). So write only what follows the comma, starting with a lowercase word, and never include any name yourself.
+- At most 60 characters.
+- Be concrete: use a specific word or detail from the lead item, so the reader knows exactly what it is about. "tips for a productive meeting" or "slow starts" are too vague.
+- Talk about the items given, nothing else. You may quote a few exact words of the lead item in double quotes. Never invent facts, numbers, people, or quotes.
+- Let their work, interests, forums and habits decide which item you lead with and how you frame it, but never say what you know about them: no "as a nurse", no "based on your profile", nothing about identity, race, gender, background, company or location.
+- Plain human words. No emoji, no ALL CAPS, no "!!", no hype words (urgent, don't miss, you won't believe, exclusive, free). Never mention AI, bots or algorithms.
+- Every subject must sound clearly different from the member's recent subjects.
+Preview line: one full sentence of at most 110 characters that adds a concrete detail the subject doesn't say (what the conversation is about, how many replies it has). No names, and nothing about the reader.
+
+Good subjects (shape and specificity only; never copy them):
+- would you have taken the extra workload?
+- a 2004 mix CD started a whole thread
+- "put my name in a room I wasn't in" (4 people relate)
+- the raise conversation got honest today
+- what do you say when a manager asks about "workload"?
+Reply with JSON only.`,
+    user: `Member (stage: ${brief.stage}${brief.daysAway != null ? `, last active ${brief.daysAway} days ago` : ''})
+Work: ${list(brief.work)}
+Interests and goals: ${list(brief.interests)}
+Forums they belong to or engage in: ${list(brief.forums)}
+Habits: ${brief.habits}
+${brief.newReplies ? `New replies or reactions to their own posts: ${brief.newReplies}` : 'No new replies to their own posts.'}
+
+Items in today's digest:
+${brief.items.map((it, i) => `[${i}] ${it.kind}${it.forum ? ` in "${it.forum}"` : ''}, ${it.replies} replies${it.closesIn ? `, closes in ${it.closesIn}` : ''}: ${it.text}`).join('\n')}
+
+Recent subjects this member got (do not echo their wording or shape):
+${brief.recentSubjects.map((s) => `- ${s}`).join('\n') || '- none yet'}
+
+Write one candidate for each of these angles:
+${brief.angles.map((a) => `- ${a}: ${COPY_ANGLES[a]}`).join('\n')}
+
+JSON: {"candidates": [{"angle": one of the angle names above, "lead": index of the item the subject is about, "subject": "text after the name and comma", "preheader": "..."}]}`,
+  };
+}

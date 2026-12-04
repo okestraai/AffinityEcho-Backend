@@ -29,7 +29,7 @@
 <body style="font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; line-height: 1.55; color: #4b5563; margin: 0; padding: 0; background-color: #f3f4f6;" bgcolor="#f3f4f6">
   <!-- Preheader: the line inbox previews show after the subject -->
   <div style="display:none;max-height:0;overflow:hidden;opacity:0;color:#f3f4f6;">
-    <%= (topicList[0] && topicList[0].title) || (postList[0] && postList[0].snippet) || 'What people are talking about on AffinityEcho' %>
+    <%= locals.preheader || (topicList[0] && topicList[0].title) || (postList[0] && postList[0].snippet) || 'What people are talking about on AffinityEcho' %>
   </div>
   <table cellpadding="0" cellspacing="0" border="0" width="100%" style="background-color: #f3f4f6;" bgcolor="#f3f4f6">
   <tr><td align="center" style="padding: 20px 10px;">
@@ -39,7 +39,7 @@
     <tr><td>
       <div style="background: linear-gradient(135deg, #9333ea 0%, #4f46e5 50%, #3b82f6 100%); background-color: #9333ea; padding: 30px 32px; text-align: center; color: white;">
         <h1 style="margin: 0; font-size: 24px; font-weight: 700; color: white;"><%= weekly ? 'Your week on AffinityEcho' : 'Today on AffinityEcho' %></h1>
-        <p style="margin: 6px 0 0; font-size: 15px; color: #ede9fe;">Hi <%= username %>, here's what people are talking about.</p>
+        <p style="margin: 6px 0 0; font-size: 15px; color: #ede9fe;"><% if (locals.intro) { %>Hi <%= username %>,<br><%= locals.intro %><% } else { %>Hi <%= username %>, here's what people are talking about.<% } %></p>
       </div>
     </td></tr>
 
