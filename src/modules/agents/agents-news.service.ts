@@ -3,7 +3,7 @@ import { Cron } from '@nestjs/schedule';
 import { getPool } from '../../database/pg-client';
 import { AgentsLlmClient } from './agents-llm.client';
 import { AgentsSettings, NEWS_CATEGORIES, agentsSettings } from './agents-settings';
-import { Headline, NewsMode, NewsTheme, newsBrief, newsThemesPrompt, pickNewsMode, pickThemes } from './agents-prompts';
+import { Headline, NEWS_MODES, NewsMode, NewsTheme, newsBrief, newsThemesPrompt, pickNewsMode, pickThemes } from './agents-prompts';
 import { NEWS_SOURCES, NewsSource } from './news-sources';
 
 export interface FeedItem {
@@ -155,6 +155,15 @@ export function rankThemes(drafts: DraftTheme[], headlines: Headline[]): RankedT
     })
     .filter((x) => x.theme.title && x.theme.angle && x.theme.sourceCount > 0)
     .sort((a, b) => b.score - a.score)
+    // The same story split in two (same headlines, or the same title in other words) keeps only the stronger.
+    .filter((x, i, all) =>
+      !all.slice(0, i).some((y) => {
+        if (sameStory(x.theme.title, y.theme.title)) return true;
+        const mine = new Set(x.theme.headlines.map((h) => h.title));
+        const shared = y.theme.headlines.filter((h) => mine.has(h.title)).length;
+        return mine.size > 0 && shared / mine.size >= 0.5;
+      }),
+    )
     .slice(0, KEEP_THEMES)
     .map((x, i) => ({ ...x.theme, rank: i + 1 }));
 }
@@ -335,8 +344,31 @@ export class AgentsNewsService {
     );
     const [theme] = pickThemes(open, rng, context, 1, (t) => uses.get(t.title) ?? 0);
     if (!theme) return null;
-    const mode = pickNewsMode(rng);
-    return { theme, mode, brief: newsBrief(theme, mode) };
+    // Earlier takes on this story (today and the last few days, even under a reworded theme title), so a
+    // new post is a different situation, and a way in not yet used for it today.
+    const history = await this.takesOn(theme);
+    const usedModes = new Set(history.filter((h) => h.today).map((h) => h.mode));
+    const fresh = (Object.keys(NEWS_MODES) as NewsMode[]).filter((m) => !usedModes.has(m));
+    const mode = fresh.length ? fresh[Math.floor(rng() * fresh.length)] : pickNewsMode(rng);
+    const taken = history.map((h) => h.text).filter(Boolean).slice(0, 8);
+    return { theme, mode, taken, brief: newsBrief(theme, mode, taken) };
+  }
+
+  /** Posts already written around this story in the last 3 days, newest first. */
+  async takesOn(theme: NewsTheme): Promise<{ text: string; mode: string | null; today: boolean }[]> {
+    try {
+      const { rows } = await getPool().query(
+        `SELECT news_theme, news_mode, preview, created_at >= date_trunc('day', now()) AS today
+           FROM agent_actions
+          WHERE news_theme IS NOT NULL AND status = 'done' AND created_at >= now() - interval '3 days'
+          ORDER BY created_at DESC LIMIT 200`,
+      );
+      return rows
+        .filter((r: any) => r.news_theme === theme.title || sameStory(r.news_theme, theme.title))
+        .map((r: any) => ({ text: String(r.preview ?? ''), mode: r.news_mode ?? null, today: !!r.today }));
+    } catch {
+      return [];
+    }
   }
 
   /** Actual news influence: themed share of new topics, Nooks and posts, today and over 7 days. */
@@ -361,6 +393,21 @@ export class AgentsNewsService {
 export interface NewsAssignment {
   theme: NewsTheme;
   mode: NewsMode;
+  // What others already wrote about this story; the new post must be clearly different.
+  taken: string[];
   brief: string;
+}
+
+const titleWords = (s: string) =>
+  new Set(String(s ?? '').toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length >= 4 && !['and', 'with', 'from', 'over', 'into'].includes(w)));
+
+/** Two theme titles naming the same story ("Layoffs Hit Tech" / "Tech Layoffs Continue"). */
+export function sameStory(a: string, b: string): boolean {
+  const x = titleWords(a);
+  const y = titleWords(b);
+  if (!x.size || !y.size) return false;
+  let shared = 0;
+  for (const w of x) if (y.has(w)) shared++;
+  return shared >= 2 ? shared / Math.min(x.size, y.size) >= 0.5 : x.size === 1 && y.size === 1 && shared === 1;
 }
 

@@ -444,7 +444,7 @@ export const NEWS_MODES = {
   overheard:
     'A conversation you had about it with a coworker, a friend or someone in your family, and what stuck with you afterwards.',
   passing:
-    'The post is mostly about your own life right now; this comes up in one clause only, the way people mention what is in the air (for example "...and with all the layoff talk, I am not pushing for a raise yet").',
+    'The post is mostly about your own life right now; this comes up in a single clause only, the way people mention what is in the air. Do not build the post around it, and phrase that clause your own way.',
 } as const;
 export type NewsMode = keyof typeof NEWS_MODES;
 
@@ -455,11 +455,17 @@ export function pickNewsMode(rng: () => number = Math.random): NewsMode {
 
 // A private brief: what is in the air this week, and how this person relates to it. It never reads as
 // "news", so the writing comes out as someone's week rather than commentary on a story.
-export function newsBrief(theme: NewsTheme, mode: NewsMode): string {
+export function newsBrief(theme: NewsTheme, mode: NewsMode, taken: string[] = []): string {
   const political = theme.category === 'politics' || theme.category === 'law';
+  const others = taken.length
+    ? `\nOther people have already posted about this. Yours must be a clearly different take: a different situation, a different person in your life, a different moment and feeling. Do not echo any of these, even reworded (no same relative, same job event, same object or same conclusion):\n${taken
+        .slice(0, 8)
+        .map((t) => `- ${t.replace(/\s+/g, ' ').slice(0, 220)}`)
+        .join('\n')}`
+    : '';
   return `What is on people's minds this week, and on yours: ${theme.title}. ${theme.summary}
 The personal side of it: ${theme.angle}
 How it shows up in what you write: ${NEWS_MODES[mode]}
 These lines are private notes for you: never reuse their wording, write it fresh in your own voice.
-Write as yourself, a person, not a reporter or a commentator. Include one specific, ordinary detail from your own life. Never summarise the story, never mention news, headlines, articles, reports or sources, never quote anything, and use no numbers or statistics from the coverage. Do not name any real company, brand, politician, official or public figure. No links.${political ? '\nKeep it to how this touches your daily life, your worries or your family; do not take a political side, name a party or tell anyone how to vote.' : ''}`;
+Write as yourself, a person, not a reporter or a commentator. Include one specific, ordinary detail from your own life. Never summarise the story, never mention news, headlines, articles, reports or sources, never quote anything, and use no numbers or statistics from the coverage. Do not name any real company, brand, politician, official or public figure. No links.${political ? '\nKeep it to how this touches your daily life, your worries or your family; do not take a political side, name a party or tell anyone how to vote.' : ''}${others}`;
 }

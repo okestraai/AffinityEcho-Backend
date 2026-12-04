@@ -7,6 +7,7 @@ import {
   isBusy,
   nearDuplicate,
   newsyTell,
+  similarTake,
   rankForums,
   replyAllowed,
 } from '../../modules/agents/agents-workers.service';
@@ -110,7 +111,7 @@ describe('AgentsWorkersService', () => {
     await s.run(job('forum'), AGENTS_DEFAULTS);
     expect(news.assign).toHaveBeenCalledWith(AGENTS_DEFAULTS, expect.any(Function), expect.stringContaining('Wellbeing'));
     expect(llm.json.mock.calls[0][1]).toContain("What is on people's minds this week, and on yours: RTO mandates.");
-    expect(inserts[0]).toMatchObject({ status: 'done', preview: 'Back in the office 4 days', news_theme: 'RTO mandates' });
+    expect(inserts[0]).toMatchObject({ status: 'done', preview: 'Back in the office 4 days: My commute doubled and I miss my dog.', news_theme: 'RTO mandates', news_mode: 'ripple' });
   });
 
   it('redrafts a post that reads like news commentary, and skips it if the redraft does too', async () => {
@@ -438,5 +439,25 @@ describe('newsyTell', () => {
       'Not pushing for a promotion right now with everyone getting cut. Just keeping my head down.',
     ])
       expect(newsyTell(t)).toBeNull();
+  });
+});
+
+describe('similarTake', () => {
+  const taken = [
+    'My brother got laid off last month and I am watching him send applications into silence.',
+    'Office four days a week now. Packed lunch at 6am, forgot my badge, survived the commute.',
+  ];
+
+  it('catches a take that leans on the same person in the writer’s life', () => {
+    expect(similarTake({ body: 'Cooked dinner for my brother after his company cut half the team.' }, taken)).toBe(taken[0]);
+  });
+
+  it('catches a take that retells the same moment in other words', () => {
+    expect(similarTake({ body: 'Back to the office four days, packed my lunch early, forgot the badge again.' }, taken)).toBe(taken[1]);
+  });
+
+  it('lets a genuinely different take on the same story through', () => {
+    expect(similarTake({ body: 'Our team lead asked who wants the early shift so the parking lot is less of a fight. I said yes for the quiet.' }, taken)).toBeNull();
+    expect(similarTake({ title: 'Should I still ask for a raise?', body: 'Review is Friday and my manager already hinted budgets are tight.' }, taken)).toBeNull();
   });
 });

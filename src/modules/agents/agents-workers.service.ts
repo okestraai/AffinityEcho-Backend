@@ -103,6 +103,33 @@ const overlap = (a: Set<string>, b: Set<string>) => {
   for (const w of a) if (b.has(w)) n++;
   return n < 6 ? 0 : n / Math.min(a.size, b.size);
 };
+// People in the writer's life the model reaches for again and again ("my brother got laid off").
+const ANCHORS = [
+  'brother', 'sister', 'mom', 'mother', 'dad', 'father', 'son', 'daughter', 'wife', 'husband', 'partner',
+  'boyfriend', 'girlfriend', 'roommate', 'neighbor', 'neighbour', 'cousin', 'aunt', 'uncle', 'grandma',
+  'grandmother', 'grandpa', 'grandfather', 'boss', 'manager', 'coworker', 'coworkers', 'colleague', 'mentor',
+  'professor', 'teacher', 'kid', 'kids', 'best friend', 'in-law', 'in law',
+];
+const anchorsIn = (text: string) =>
+  new Set(ANCHORS.filter((a) => new RegExp(`\\bmy ${a.replace('-', '[- ]?')}s?\\b`, 'i').test(text)));
+
+// An earlier take on the same news story that a draft is too close to: the same person in their life
+// ("my brother") or much of the same distinctive wording. Stricter than nearDuplicate on purpose.
+export function similarTake(draft: { title?: string; body: string }, taken: string[]): string | null {
+  const text = `${draft.title ?? ''} ${draft.body}`;
+  const mine = stems(text);
+  const people = anchorsIn(text);
+  for (const t of taken) {
+    if ([...anchorsIn(t)].some((a) => people.has(a))) return t;
+    const theirs = stems(t);
+    if (!mine.size || !theirs.size) continue;
+    let n = 0;
+    for (const w of mine) if (theirs.has(w)) n++;
+    if (n >= 4 && n / Math.min(mine.size, theirs.size) >= 0.3) return t;
+  }
+  return null;
+}
+
 // Phrasing that gives a post away as written about the news rather than lived: openers like "In light of",
 // talk of headlines and reports, sign-offs like "Thoughts?". Returns the phrase found, or null.
 const NEWSY: RegExp[] = [
@@ -291,16 +318,17 @@ export class AgentsWorkersService {
   }
 
   // Asks the model for new content, and once more if the draft retells something already posted.
-  private async draft(prompt: { system: string; user: string }, settings: AgentsSettings, textOf: (out: any) => { title?: string; body: string }, recent: string[]) {
+  // `taken`: earlier posts on the same news story, held to a stricter "different take" standard.
+  private async draft(prompt: { system: string; user: string }, settings: AgentsSettings, textOf: (out: any) => { title?: string; body: string }, recent: string[], taken: string[] = []) {
     let out = await this.llm.json<any>(prompt.system, prompt.user, { prefer: settings.llm });
     const check = (o: any) => {
       const t = textOf(o);
-      return { dup: nearDuplicate(t, recent), newsy: newsyTell(`${t.title ?? ''}\n${t.body}`) };
+      return { dup: nearDuplicate(t, recent) ?? similarTake(t, taken), newsy: newsyTell(`${t.title ?? ''}\n${t.body}`) };
     };
     let { dup, newsy } = check(out);
     if (dup || newsy) {
       const note = dup
-        ? `Your first idea was too close to something already posted: "${dup.slice(0, 160)}". Write about a completely different situation.`
+        ? `Your first idea was too close to something already posted: "${dup.slice(0, 160)}". Write about a completely different situation, with a different person in your life and a different moment.`
         : `Your first draft read like commentary on the news ("${newsy}"). Write it as something from your own week, in your own words, the way a person posts.`;
       out = await this.llm.json<any>(prompt.system, `${prompt.user}\n\n${note}`, { prefer: settings.llm });
       ({ dup, newsy } = check(out));
@@ -356,7 +384,7 @@ export class AgentsWorkersService {
       news ? `${news.brief}
 Keep it within this forum's purpose.` : '',
     );
-    const { out, dup, newsy } = await this.draft(prompt, settings, (o) => ({ title: o?.title, body: String(o?.content ?? '') }), recent);
+    const { out, dup, newsy } = await this.draft(prompt, settings, (o) => ({ title: o?.title, body: String(o?.content ?? '') }), recent, news?.taken);
     if (dup) return this.log(job, member, 'create_topic', { status: 'skipped', targetType: 'forum', targetId: forum.id, error: `Too close to a recent post: ${dup.slice(0, 120)}` });
     if (newsy) return this.log(job, member, 'create_topic', { status: 'skipped', targetType: 'forum', targetId: forum.id, error: `Read like news commentary twice: "${newsy}"`, newsTheme: news?.theme.title });
     const body: Record<string, unknown> = {
@@ -374,7 +402,7 @@ Keep it within this forum's purpose.` : '',
     if (forum.space) await this.api.call(member, 'POST', `/forum/${forum.id}/join`).catch(() => undefined);
     const created = await this.api.call(member, 'POST', '/forum/topics', body);
     const topicId = idOf(created);
-    await this.log(job, member, 'create_topic', { status: 'done', targetType: 'forum', targetId: forum.id, createdType: 'topic', createdId: topicId, preview: String(body.title), newsTheme: news?.theme.title });
+    await this.log(job, member, 'create_topic', { status: 'done', targetType: 'forum', targetId: forum.id, createdType: 'topic', createdId: topicId, preview: news ? `${body.title}: ${body.content}` : String(body.title), newsTheme: news?.theme.title, newsMode: news?.mode });
     if (topicId) await this.queueReplies(job, settings, { type: 'topic', id: topicId }, 1 + Math.floor(this.rng() * 4), FOLLOW_UP_CAP_MS);
   }
 
@@ -398,7 +426,7 @@ Keep it within this forum's purpose.` : '',
       member, voice, this.where(space), hours, recent, pickStyle('nook', this.rng), pickSubject(this.rng),
       news?.brief ?? '',
     );
-    const { out, dup, newsy } = await this.draft(prompt, settings, (o) => ({ title: o?.title, body: String(o?.description ?? '') }), recent);
+    const { out, dup, newsy } = await this.draft(prompt, settings, (o) => ({ title: o?.title, body: String(o?.description ?? '') }), recent, news?.taken);
     if (dup) return this.log(job, member, 'create_nook', { status: 'skipped', error: `Too close to a recent post: ${dup.slice(0, 120)}` });
     if (newsy) return this.log(job, member, 'create_nook', { status: 'skipped', error: `Read like news commentary twice: "${newsy}"`, newsTheme: news?.theme.title });
     const urgency = ['low', 'medium', 'high'].includes(out?.urgency) ? out.urgency : 'medium';
@@ -416,7 +444,7 @@ Keep it within this forum's purpose.` : '',
     if (job.dryRun) return this.log(job, member, 'create_nook', { status: 'dry_run', preview: `${body.title} (${hours}h): ${body.description}`, newsTheme: news?.theme.title });
     const created = await this.api.call(member, 'POST', '/nooks', body);
     const nookId = idOf(created);
-    await this.log(job, member, 'create_nook', { status: 'done', createdType: 'nook', createdId: nookId, preview: `${body.title} (${hours}h)`, newsTheme: news?.theme.title });
+    await this.log(job, member, 'create_nook', { status: 'done', createdType: 'nook', createdId: nookId, preview: news ? `${body.title} (${hours}h): ${body.description}` : `${body.title} (${hours}h)`, newsTheme: news?.theme.title, newsMode: news?.mode });
     if (!nookId) return;
     // Others drop in over the Nook's life (at most 6 hours of it), before it disappears.
     const life = Math.max(10, Math.min(hours * 60 - 10, 6 * 60)) * MINUTE;
@@ -437,7 +465,7 @@ Keep it within this forum's purpose.` : '',
       member, voice, this.where(space), recent, pickStyle('post', this.rng), pickSubject(this.rng),
       news?.brief ?? '',
     );
-    const { out, dup, newsy } = await this.draft(prompt, settings, (o) => ({ body: String(o?.content ?? '') }), recent);
+    const { out, dup, newsy } = await this.draft(prompt, settings, (o) => ({ body: String(o?.content ?? '') }), recent, news?.taken);
     if (dup) return this.log(job, member, 'create_post', { status: 'skipped', error: `Too close to a recent post: ${dup.slice(0, 120)}` });
     if (newsy) return this.log(job, member, 'create_post', { status: 'skipped', error: `Read like news commentary twice: "${newsy}"`, newsTheme: news?.theme.title });
     const body = {
@@ -451,7 +479,7 @@ Keep it within this forum's purpose.` : '',
     if (job.dryRun) return this.log(job, member, 'create_post', { status: 'dry_run', preview: body.content, newsTheme: news?.theme.title });
     const created = await this.api.call(member, 'POST', '/feeds/posts', body);
     const postId = idOf(created);
-    await this.log(job, member, 'create_post', { status: 'done', createdType: 'post', createdId: postId, preview: body.content.slice(0, 200), newsTheme: news?.theme.title });
+    await this.log(job, member, 'create_post', { status: 'done', createdType: 'post', createdId: postId, preview: news ? body.content : body.content.slice(0, 200), newsTheme: news?.theme.title, newsMode: news?.mode });
     if (postId) await this.queueReplies(job, settings, { type: 'post', id: postId }, 1 + Math.floor(this.rng() * 4), FOLLOW_UP_CAP_MS);
   }
 
@@ -649,6 +677,7 @@ Keep it within this forum's purpose.` : '',
       preview?: string | null;
       // The News agent theme this creation was written around, if any.
       newsTheme?: string | null;
+      newsMode?: string | null;
     },
   ) {
     const { error } = await this.admin.from('agent_actions').insert({
@@ -663,7 +692,7 @@ Keep it within this forum's purpose.` : '',
       status: entry.status,
       error: entry.error ? entry.error.slice(0, 1000) : null,
       preview: entry.preview ? String(entry.preview).slice(0, 600) : null,
-      ...(entry.newsTheme ? { news_theme: entry.newsTheme.slice(0, 200) } : {}),
+      ...(entry.newsTheme ? { news_theme: entry.newsTheme.slice(0, 200), news_mode: entry.newsMode ?? null } : {}),
     });
     if (error) this.logger.warn(`Could not log agent action: ${error.message}`);
   }

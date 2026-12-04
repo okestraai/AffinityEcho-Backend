@@ -6,6 +6,7 @@ import {
   collectHeadlines,
   parseFeed,
   rankThemes,
+  sameStory,
 } from '../../modules/agents/agents-news.service';
 import { NEWS_SOURCES, NewsSource } from '../../modules/agents/news-sources';
 import { AGENTS_DEFAULTS, checkAgentsSettings } from '../../modules/agents/agents-settings';
@@ -303,5 +304,57 @@ describe('News settings', () => {
     expect(() => checkAgentsSettings({ news: { share: 2 } })).toThrow(/between 0 and 1/);
     expect(() => checkAgentsSettings({ news: { categories: ['gossip'] } })).toThrow(/must come from/);
     expect(() => checkAgentsSettings({ news: { volume: 1 } })).toThrow(/Unknown news setting/);
+  });
+});
+
+describe('No repeated stories within a theme', () => {
+  const theme = { rank: 1, title: 'Layoffs Hit Tech', category: 'work', summary: 'Cuts spread.', angle: 'How secure is your job?', sourceCount: 6 };
+  const settings = { ...AGENTS_DEFAULTS, news: { ...AGENTS_DEFAULTS.news, share: 1 } };
+
+  it('spots the same story under a reworded theme title', () => {
+    expect(sameStory('Layoffs Hit Tech', 'Tech Layoffs Continue')).toBe(true);
+    expect(sameStory('November Jobs Report Shock', 'Jobs Report Shows Unexpected Loss')).toBe(true);
+    expect(sameStory('Layoffs Hit Tech', 'Supreme Court Vaccine Ruling')).toBe(false);
+  });
+
+  it('merges two themes that are really one story', () => {
+    const headlines = [0, 1, 2, 3].map((i) => ({ source: `S${i}`, lean: i % 2 ? 'right' : 'left', category: 'work', title: `h${i}`, description: '' }));
+    const out = rankThemes(
+      [
+        { title: 'Tech layoffs', category: 'work', summary: 's', angle: 'a', headlines: [0, 1, 2] },
+        { title: 'Layoffs in tech continue', category: 'work', summary: 's', angle: 'a', headlines: [3] },
+        { title: 'Hiring freeze', category: 'work', summary: 's', angle: 'a', headlines: [0, 1] },
+      ],
+      headlines,
+    );
+    expect(out.map((t) => t.title)).toEqual(['Tech layoffs']);
+  });
+
+  it('hands the writer earlier takes and a way in not yet used for this story today', async () => {
+    const svc = new AgentsNewsService({} as any);
+    jest.spyOn(svc, 'latest').mockResolvedValue([theme] as any);
+    jest.spyOn(svc, 'usesToday').mockResolvedValue(new Map([['Layoffs Hit Tech', 2]]));
+    (getPool as jest.Mock).mockReturnValue({
+      query: jest.fn().mockResolvedValue({
+        rows: [
+          { news_theme: 'Layoffs Hit Tech', news_mode: 'ripple', preview: 'My brother got laid off.', today: true },
+          { news_theme: 'Tech Layoffs Continue', news_mode: 'question', preview: 'Anyone else updating their resume?', today: true },
+          { news_theme: 'Supreme Court Vaccine Ruling', news_mode: 'mixed', preview: 'Unrelated story', today: true },
+        ],
+      }),
+    });
+    for (let i = 0; i < 40; i++) {
+      let x = i + 1;
+      const a = (await svc.assign(settings, () => ((x = (x * 9301 + 49297) % 233280) / 233280)))!;
+      expect(['mixed', 'overheard', 'passing']).toContain(a.mode);
+      expect(a.taken).toEqual(['My brother got laid off.', 'Anyone else updating their resume?']);
+      expect(a.brief).toContain('Yours must be a clearly different take');
+      expect(a.brief).toContain('- My brother got laid off.');
+      expect(a.brief).not.toContain('Unrelated story');
+    }
+  });
+
+  it('says nothing about other takes when there are none', () => {
+    expect(newsBrief(theme, 'ripple')).not.toContain('already posted');
   });
 });
