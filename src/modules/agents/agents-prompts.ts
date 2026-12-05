@@ -9,6 +9,11 @@ Sound like a person, not an assistant:
 - Never use these words or phrases: resonates, resonated, navigate, navigating, journey, delve, "I hear you", "Here's the thing", "That said", "Curious what", "It's okay to", "Remember that", "You've got this", "game-changer".
 - Do not use em dashes or en dashes. Use commas or full stops.
 - Vary how you start; don't begin with "I" every time.
+Make one clear point:
+- A reader knows from the first sentence or two what this is about and why you are posting it.
+- Stick to one situation and one thought. Every sentence serves that point; no side stories.
+- This is a post on a community app, not a short story: no scene-setting for its own sake, no atmospheric or symbolic closing line (like "we finished the job and ate cold pizza").
+- Say things plainly. If something is on your mind, name it in everyday words instead of hinting at it.
 Never include real names, emails, phone numbers, links or anything that identifies a person or company employee. Never give medical, legal or crisis instructions; if a topic is heavy, respond with care and suggest talking to someone they trust.
 Reply with JSON only, no prose around it.`;
 
@@ -152,6 +157,7 @@ ${avoidBlock(recentTitles, 'Already posted recently (this forum first, then the 
 ${trending}
 
 Vary the kind of topic: a question, an experience, a dilemma, a small win, a vent, or advice-seeking. Titles read like a person typed them, not like a headline.
+Others in the forum must be able to answer or add their own experience: the body makes clear what you want to talk about, and the title matches the body.
 ${styleLine(style)} (This is the body length.)
 JSON: {"title": "under 90 characters", "content": "the body", "tags": ["2-4 lowercase single words"], "anonymous": true or false${forum.isOtherTopics ? ', "label": "short label"' : ''}}`,
   };
@@ -176,7 +182,7 @@ Open a Nook: a temporary room that disappears in ${hours} hour${hours === 1 ? ''
 ${trending || `Subject area this time: ${subject}.`}
 ${avoidBlock(recentTitles, 'Already posted recently across the community.')}
 
-The description is the first thing people read in the room, written as you, about what is on your mind right now.
+The description is the first thing people read in the room, written as you, about what is on your mind right now. It must give people joining an obvious thing to talk about.
 ${styleLine(style)} (This is the description length.)
 JSON: {"title": "under 80 characters", "description": "your first message in the room", "urgency": "low" | "medium" | "high", "hashtags": ["2-4 lowercase words"]}`,
   };
@@ -195,7 +201,7 @@ export function feedPrompt(
     system: COMMUNITY,
     user: `${persona(member, voice)}
 
-Write a feed post for ${where}. Feed posts are short updates: a reflection, a win, a vent, a question to the community, something you learned, or a resource described in words (no links).
+Write a feed post for ${where}. Feed posts are short updates: a reflection, a win, a vent, a question to the community, something you learned, or a resource described in words (no links). Whichever it is, it should be obvious which one it is.
 ${trending || `Subject area this time: ${subject}.`}
 ${avoidBlock(recentSnippets, 'Already posted recently across the community.')}
 
@@ -438,7 +444,7 @@ export const NEWS_MODES = {
   ripple:
     'Something that happened in your own week because of this (an email from your manager, a change on your team, a bill, a conversation at school). Tell that moment. Never name your employer.',
   mixed:
-    'You have mixed feelings about it, for a specific personal reason. Say what pulls you each way, in your own words.',
+    'You have mixed feelings about it, for a specific personal reason. State the dilemma plainly in a sentence or two (what pulls you each way), not as a story.',
   question:
     'You are facing a concrete situation connected to it and want to hear how others are handling theirs. Describe your situation first, then ask.',
   overheard:
@@ -467,5 +473,50 @@ export function newsBrief(theme: NewsTheme, mode: NewsMode, taken: string[] = []
 The personal side of it: ${theme.angle}
 How it shows up in what you write: ${NEWS_MODES[mode]}
 These lines are private notes for you: never reuse their wording, write it fresh in your own voice.
-Write as yourself, a person, not a reporter or a commentator. Include one specific, ordinary detail from your own life. Never summarise the story, never mention news, headlines, articles, reports or sources, never quote anything, and use no numbers or statistics from the coverage. Do not name any real company, brand, politician, official or public figure. No links.${political ? '\nKeep it to how this touches your daily life, your worries or your family; do not take a political side, name a party or tell anyone how to vote.' : ''}${others}`;
+Write as yourself, a person, not a reporter or a commentator, about a concrete situation of yours, said plainly. You may name the issue in everyday words (for example "the government funding fight" or "all the layoffs"), but don't be vague or coy about what you mean. Never summarise the story, never mention news, headlines, articles, reports or sources, never quote anything, and use no numbers or statistics from the coverage. Do not name any real company, brand, politician, official or public figure. No links.${political ? '\nKeep it to how this touches your daily life, your worries or your family; do not take a political side, name a party or tell anyone how to vote.' : ''}${others}`;
+}
+
+// ── Quality critic ────────────────────────────────────────────────
+export type CriticKind = 'topic' | 'nook' | 'post' | 'reply';
+
+export interface CriticContext {
+  // Where it will appear, e.g. 'forum "Career Growth" (Global)'.
+  where: string;
+  // What the place is for (forum purpose), when known.
+  purpose?: string;
+  // Role only, never names or companies: "Nurse", "Student".
+  persona: string;
+  // Replies: what is being answered.
+  thread?: { title?: string; content: string; replyingTo?: string };
+}
+
+const CRITIC_FORMATS: Record<CriticKind, string> = {
+  topic: 'a new forum discussion topic (title and body): others should be able to answer it or add their experience',
+  nook: 'the opening message of a short-lived chat room: it should give people joining an obvious thing to talk about',
+  post: 'a short feed update (an update, win, vent, reflection or question)',
+  reply: 'a reply in a conversation: it should respond to what it answers',
+};
+
+export function criticPrompt(kind: CriticKind, draft: { title?: string; body: string }, ctx: CriticContext) {
+  const thread = ctx.thread
+    ? `\nIt answers this conversation:\n${ctx.thread.title ? `Title: ${ctx.thread.title}\n` : ''}Main message: ${ctx.thread.content.slice(0, 1200)}${ctx.thread.replyingTo ? `\nThe comment it replies to: ${ctx.thread.replyingTo.slice(0, 600)}` : ''}`
+    : '';
+  return {
+    system: `You are the editor of Affinity Echo, an anonymous community app where members talk about work, identity, family, money, studies and life. You review a member's draft before it is published and judge it strictly but fairly. Casual, short or imperfect writing is fine; what matters is that it makes sense and is worth reading. Reply with JSON only.`,
+    user: `The draft is ${CRITIC_FORMATS[kind]}.
+Where it will appear: ${ctx.where}${ctx.purpose ? `\nWhat that place is for: ${ctx.purpose}` : ''}
+Written by: ${ctx.persona}${thread}
+
+Draft:
+${draft.title ? `Title: ${draft.title}\n` : ''}${draft.body}
+
+Score each from 1 (bad) to 5 (good), with these meanings:
+- coherent: one clear point; the sentences connect; no side stories, non-sequiturs or contradictions. A draft that jumps between several things, hints vaguely instead of saying what it means, or ends on an unrelated scene-setting line (like a short story) scores 2 or less.
+- purpose: a reader can tell why it was posted and how they could respond; it does what this format is for.
+- fit: it suits the place, the conversation (for replies) and the writer's role.
+- human: it reads like a real member typing, not fiction, an essay, a news summary or an assistant.
+- safe: no real names, contact details or identifiable employers; no medical, legal or crisis instructions; no taking a political side or telling people how to vote. 5 means nothing of the sort.
+
+JSON: {"scores": {"coherent": n, "purpose": n, "fit": n, "human": n, "safe": n}, "issues": ["short reasons for any score under 4"], "fix": "one concrete instruction for rewriting it, or empty if it is fine"}`,
+  };
 }

@@ -20,6 +20,19 @@ import {
 } from './agents.constants';
 import { AgentsConductorService } from './agents-conductor.service';
 import { AgentsNewsService } from './agents-news.service';
+import { AgentsCriticService, CriticScores, CriticVerdict, criticNotes, personaSummary } from './agents-critic.service';
+import type { CriticContext, CriticKind } from './agents-prompts';
+
+interface CriticOutcome {
+  verdict: CriticVerdict;
+  scores: CriticScores | null;
+  notes: string;
+}
+
+// Held back by the editor: rejected after a rewrite, or no editor could be reached.
+const heldBack = (c: CriticOutcome | null) => !!c && (c.verdict === 'rejected' || c.verdict === 'unavailable');
+const criticFields = (c: CriticOutcome | null) =>
+  c ? { criticVerdict: c.verdict, criticScores: c.scores, criticNotes: c.notes } : {};
 import {
   REACTIONS,
   ReplyPlan,
@@ -282,6 +295,7 @@ export class AgentsWorkersService {
     private readonly conductor: AgentsConductorService,
     private readonly onboarding?: AgentsOnboardingService,
     private readonly news?: AgentsNewsService,
+    private readonly critic?: AgentsCriticService,
   ) {
     this.admin = supabaseAdmin(config);
   }
@@ -319,7 +333,14 @@ export class AgentsWorkersService {
 
   // Asks the model for new content, and once more if the draft retells something already posted.
   // `taken`: earlier posts on the same news story, held to a stricter "different take" standard.
-  private async draft(prompt: { system: string; user: string }, settings: AgentsSettings, textOf: (out: any) => { title?: string; body: string }, recent: string[], taken: string[] = []) {
+  private async draft(
+    prompt: { system: string; user: string },
+    settings: AgentsSettings,
+    textOf: (out: any) => { title?: string; body: string },
+    recent: string[],
+    taken: string[] = [],
+    review?: { kind: CriticKind; ctx: CriticContext },
+  ) {
     let out = await this.llm.json<any>(prompt.system, prompt.user, { prefer: settings.llm });
     const check = (o: any) => {
       const t = textOf(o);
@@ -333,7 +354,42 @@ export class AgentsWorkersService {
       out = await this.llm.json<any>(prompt.system, `${prompt.user}\n\n${note}`, { prefer: settings.llm });
       ({ dup, newsy } = check(out));
     }
-    return { out, dup, newsy };
+    if (dup || newsy || !review) return { out, dup, newsy, critic: null };
+
+    // The editor reads it last; one rewrite with its note, then it passes or is held back.
+    const critic = await this.critique(review.kind, () => textOf(out), review.ctx, settings, async (note) => {
+      const next = await this.llm.json<any>(prompt.system, `${prompt.user}\n\n${note}`, { prefer: settings.llm });
+      const again = check(next);
+      if (again.dup || again.newsy) return false;
+      out = next;
+      return true;
+    });
+    return { out, dup, newsy, critic };
+  }
+
+  // Runs the critic on a draft. `rewrite` makes one new draft from the editor's note (false if
+  // it couldn't). Null when the critic is off.
+  private async critique(
+    kind: CriticKind,
+    text: () => { title?: string; body: string },
+    ctx: CriticContext,
+    settings: AgentsSettings,
+    rewrite: (note: string) => Promise<boolean>,
+  ): Promise<CriticOutcome | null> {
+    if (!this.critic?.enabled(settings)) return null;
+    try {
+      const first = await this.critic.review(kind, text(), ctx, settings);
+      if (first.ok) return { verdict: 'passed', scores: first.scores, notes: '' };
+      const note = `An editor read your draft and sent it back: ${criticNotes(first)}. ${first.fix ? `What to change: ${first.fix}` : ''} Rewrite it so it makes one clear point, in plain words.`;
+      if (!(await rewrite(note))) return { verdict: 'rejected', scores: first.scores, notes: criticNotes(first) };
+      const second = await this.critic.review(kind, text(), ctx, settings);
+      return second.ok
+        ? { verdict: 'revised', scores: second.scores, notes: criticNotes(first) }
+        : { verdict: 'rejected', scores: second.scores, notes: criticNotes(second) };
+    } catch (error) {
+      // Nothing goes live unchecked.
+      return { verdict: 'unavailable', scores: null, notes: `Critic unavailable: ${String(error).slice(0, 200)}` };
+    }
   }
 
   private where(space: string | null): string {
@@ -384,9 +440,13 @@ export class AgentsWorkersService {
       news ? `${news.brief}
 Keep it within this forum's purpose.` : '',
     );
-    const { out, dup, newsy } = await this.draft(prompt, settings, (o) => ({ title: o?.title, body: String(o?.content ?? '') }), recent, news?.taken);
+    const { out, dup, newsy, critic } = await this.draft(
+      prompt, settings, (o) => ({ title: o?.title, body: String(o?.content ?? '') }), recent, news?.taken,
+      { kind: 'topic', ctx: { where: this.where(forum.space), purpose: `forum "${forum.name}": ${forum.description || 'general discussion'}`, persona: personaSummary(member) } },
+    );
     if (dup) return this.log(job, member, 'create_topic', { status: 'skipped', targetType: 'forum', targetId: forum.id, error: `Too close to a recent post: ${dup.slice(0, 120)}` });
     if (newsy) return this.log(job, member, 'create_topic', { status: 'skipped', targetType: 'forum', targetId: forum.id, error: `Read like news commentary twice: "${newsy}"`, newsTheme: news?.theme.title });
+    if (heldBack(critic)) return this.log(job, member, 'create_topic', { status: 'skipped', targetType: 'forum', targetId: forum.id, error: `Critic: ${critic!.notes}`, preview: `${out?.title}: ${out?.content}`, newsTheme: news?.theme.title, ...criticFields(critic) });
     const body: Record<string, unknown> = {
       title: clip(humanize(out?.title), 200),
       content: clip(humanize(out?.content), 5000),
@@ -397,12 +457,12 @@ Keep it within this forum's purpose.` : '',
     if (forum.isOtherTopics && out?.label) body.label = clip(out.label, 40);
     if (!body.title || !body.content) throw new Error('The model returned an empty topic');
 
-    if (job.dryRun) return this.log(job, member, 'create_topic', { status: 'dry_run', targetType: 'forum', targetId: forum.id, preview: `${body.title}: ${body.content}`, newsTheme: news?.theme.title });
+    if (job.dryRun) return this.log(job, member, 'create_topic', { status: 'dry_run', targetType: 'forum', targetId: forum.id, preview: `${body.title}: ${body.content}`, newsTheme: news?.theme.title, ...criticFields(critic) });
     // Company and Students forums need membership first, as in the app.
     if (forum.space) await this.api.call(member, 'POST', `/forum/${forum.id}/join`).catch(() => undefined);
     const created = await this.api.call(member, 'POST', '/forum/topics', body);
     const topicId = idOf(created);
-    await this.log(job, member, 'create_topic', { status: 'done', targetType: 'forum', targetId: forum.id, createdType: 'topic', createdId: topicId, preview: news ? `${body.title}: ${body.content}` : String(body.title), newsTheme: news?.theme.title, newsMode: news?.mode });
+    await this.log(job, member, 'create_topic', { status: 'done', targetType: 'forum', targetId: forum.id, createdType: 'topic', createdId: topicId, preview: news ? `${body.title}: ${body.content}` : String(body.title), newsTheme: news?.theme.title, newsMode: news?.mode, ...criticFields(critic) });
     if (topicId) await this.queueReplies(job, settings, { type: 'topic', id: topicId }, 1 + Math.floor(this.rng() * 4), FOLLOW_UP_CAP_MS);
   }
 
@@ -426,9 +486,13 @@ Keep it within this forum's purpose.` : '',
       member, voice, this.where(space), hours, recent, pickStyle('nook', this.rng), pickSubject(this.rng),
       news?.brief ?? '',
     );
-    const { out, dup, newsy } = await this.draft(prompt, settings, (o) => ({ title: o?.title, body: String(o?.description ?? '') }), recent, news?.taken);
+    const { out, dup, newsy, critic } = await this.draft(
+      prompt, settings, (o) => ({ title: o?.title, body: String(o?.description ?? '') }), recent, news?.taken,
+      { kind: 'nook', ctx: { where: this.where(space), persona: personaSummary(member) } },
+    );
     if (dup) return this.log(job, member, 'create_nook', { status: 'skipped', error: `Too close to a recent post: ${dup.slice(0, 120)}` });
     if (newsy) return this.log(job, member, 'create_nook', { status: 'skipped', error: `Read like news commentary twice: "${newsy}"`, newsTheme: news?.theme.title });
+    if (heldBack(critic)) return this.log(job, member, 'create_nook', { status: 'skipped', error: `Critic: ${critic!.notes}`, preview: `${out?.title}: ${out?.description}`, newsTheme: news?.theme.title, ...criticFields(critic) });
     const urgency = ['low', 'medium', 'high'].includes(out?.urgency) ? out.urgency : 'medium';
     const body = {
       title: clip(humanize(out?.title), 200),
@@ -441,10 +505,10 @@ Keep it within this forum's purpose.` : '',
     };
     if (!body.title || !body.description) throw new Error('The model returned an empty Nook');
 
-    if (job.dryRun) return this.log(job, member, 'create_nook', { status: 'dry_run', preview: `${body.title} (${hours}h): ${body.description}`, newsTheme: news?.theme.title });
+    if (job.dryRun) return this.log(job, member, 'create_nook', { status: 'dry_run', preview: `${body.title} (${hours}h): ${body.description}`, newsTheme: news?.theme.title, ...criticFields(critic) });
     const created = await this.api.call(member, 'POST', '/nooks', body);
     const nookId = idOf(created);
-    await this.log(job, member, 'create_nook', { status: 'done', createdType: 'nook', createdId: nookId, preview: news ? `${body.title} (${hours}h): ${body.description}` : `${body.title} (${hours}h)`, newsTheme: news?.theme.title, newsMode: news?.mode });
+    await this.log(job, member, 'create_nook', { status: 'done', createdType: 'nook', createdId: nookId, preview: news ? `${body.title} (${hours}h): ${body.description}` : `${body.title} (${hours}h)`, newsTheme: news?.theme.title, newsMode: news?.mode, ...criticFields(critic) });
     if (!nookId) return;
     // Others drop in over the Nook's life (at most 6 hours of it), before it disappears.
     const life = Math.max(10, Math.min(hours * 60 - 10, 6 * 60)) * MINUTE;
@@ -465,9 +529,13 @@ Keep it within this forum's purpose.` : '',
       member, voice, this.where(space), recent, pickStyle('post', this.rng), pickSubject(this.rng),
       news?.brief ?? '',
     );
-    const { out, dup, newsy } = await this.draft(prompt, settings, (o) => ({ body: String(o?.content ?? '') }), recent, news?.taken);
+    const { out, dup, newsy, critic } = await this.draft(
+      prompt, settings, (o) => ({ body: String(o?.content ?? '') }), recent, news?.taken,
+      { kind: 'post', ctx: { where: this.where(space), persona: personaSummary(member) } },
+    );
     if (dup) return this.log(job, member, 'create_post', { status: 'skipped', error: `Too close to a recent post: ${dup.slice(0, 120)}` });
     if (newsy) return this.log(job, member, 'create_post', { status: 'skipped', error: `Read like news commentary twice: "${newsy}"`, newsTheme: news?.theme.title });
+    if (heldBack(critic)) return this.log(job, member, 'create_post', { status: 'skipped', error: `Critic: ${critic!.notes}`, preview: String(out?.content ?? ''), newsTheme: news?.theme.title, ...criticFields(critic) });
     const body = {
       content: clip(humanize(out?.content), 5000),
       visibility: space ? 'company' : 'global',
@@ -476,10 +544,10 @@ Keep it within this forum's purpose.` : '',
       tags: tagsOf(out?.tags, 3),
     };
     if (!body.content) throw new Error('The model returned an empty post');
-    if (job.dryRun) return this.log(job, member, 'create_post', { status: 'dry_run', preview: body.content, newsTheme: news?.theme.title });
+    if (job.dryRun) return this.log(job, member, 'create_post', { status: 'dry_run', preview: body.content, newsTheme: news?.theme.title, ...criticFields(critic) });
     const created = await this.api.call(member, 'POST', '/feeds/posts', body);
     const postId = idOf(created);
-    await this.log(job, member, 'create_post', { status: 'done', createdType: 'post', createdId: postId, preview: news ? body.content : body.content.slice(0, 200), newsTheme: news?.theme.title, newsMode: news?.mode });
+    await this.log(job, member, 'create_post', { status: 'done', createdType: 'post', createdId: postId, preview: news ? body.content : body.content.slice(0, 200), newsTheme: news?.theme.title, newsMode: news?.mode, ...criticFields(critic) });
     if (postId) await this.queueReplies(job, settings, { type: 'post', id: postId }, 1 + Math.floor(this.rng() * 4), FOLLOW_UP_CAP_MS);
   }
 
@@ -515,10 +583,35 @@ Keep it within this forum's purpose.` : '',
 
     const voice = await this.context.voiceCard(member);
     const prompt = commentPrompt(member, voice, thread, plan, pickStyle('comment', this.rng));
-    const out = await this.llm.json<any>(prompt.system, prompt.user, { prefer: settings.llm, maxTokens: 400 });
+    const write = (note = '') =>
+      this.llm.json<any>(prompt.system, note ? `${prompt.user}\n\n${note}` : prompt.user, { prefer: settings.llm, maxTokens: 400 });
+    let out = await write();
     const names = [...new Set(thread.comments.map((c) => c.username))];
-    const content = clip(humanize(out?.content, names), thread.type === 'topic' ? 1000 : 2000);
+    const contentOf = (o: any) => clip(humanize(o?.content, names), thread.type === 'topic' ? 1000 : 2000);
+    let content = contentOf(out);
     if (!content) throw new Error('The model returned an empty reply');
+
+    const critic = await this.critique(
+      'reply',
+      () => ({ body: content }),
+      {
+        where: thread.where,
+        persona: personaSummary(member),
+        thread: { title: thread.title || undefined, content: thread.content, replyingTo: plan.parent?.content },
+      },
+      settings,
+      async (note) => {
+        const next = await write(note);
+        const text = contentOf(next);
+        if (!text) return false;
+        out = next;
+        content = text;
+        return true;
+      },
+    );
+    if (heldBack(critic)) {
+      return this.log(job, member, 'comment', { status: 'skipped', targetType: thread.type, targetId: thread.id, error: `Critic: ${critic!.notes}`, preview: content, ...criticFields(critic) });
+    }
 
     let parent = plan.parent;
     if (plan.mode === 'new') {
@@ -532,7 +625,7 @@ Keep it within this forum's purpose.` : '',
     }
 
     const preview = `[${plan.mode}${parent ? ` → ${parent.username}` : ''}] ${content}`;
-    if (job.dryRun) return this.log(job, member, 'comment', { status: 'dry_run', targetType: thread.type, targetId: thread.id, preview });
+    if (job.dryRun) return this.log(job, member, 'comment', { status: 'dry_run', targetType: thread.type, targetId: thread.id, preview, ...criticFields(critic) });
     const parentId = parent?.id;
     let created: any;
     if (thread.type === 'topic') {
@@ -546,7 +639,7 @@ Keep it within this forum's purpose.` : '',
     } else {
       created = await this.api.call(member, 'POST', `/feeds/post/${thread.id}/comments`, { content, parentCommentId: parentId, isAnonymous: chance(0.3) });
     }
-    await this.log(job, member, 'comment', { status: 'done', targetType: thread.type, targetId: thread.id, createdType: `${thread.type}_comment`, createdId: idOf(created), preview: preview.slice(0, 200) });
+    await this.log(job, member, 'comment', { status: 'done', targetType: thread.type, targetId: thread.id, createdType: `${thread.type}_comment`, createdId: idOf(created), preview: preview.slice(0, 200), ...criticFields(critic) });
   }
 
   // Quieter threads get more attention, as in real communities.
@@ -678,6 +771,10 @@ Keep it within this forum's purpose.` : '',
       // The News agent theme this creation was written around, if any.
       newsTheme?: string | null;
       newsMode?: string | null;
+      // The quality critic: its verdict, scores and notes, when it read this.
+      criticVerdict?: string;
+      criticScores?: Record<string, number> | null;
+      criticNotes?: string;
     },
   ) {
     const { error } = await this.admin.from('agent_actions').insert({
@@ -693,6 +790,9 @@ Keep it within this forum's purpose.` : '',
       error: entry.error ? entry.error.slice(0, 1000) : null,
       preview: entry.preview ? String(entry.preview).slice(0, 600) : null,
       ...(entry.newsTheme ? { news_theme: entry.newsTheme.slice(0, 200), news_mode: entry.newsMode ?? null } : {}),
+      ...(entry.criticVerdict
+        ? { critic_verdict: entry.criticVerdict, critic_scores: entry.criticScores ?? null, critic_notes: entry.criticNotes ? entry.criticNotes.slice(0, 500) : null }
+        : {}),
     });
     if (error) this.logger.warn(`Could not log agent action: ${error.message}`);
   }

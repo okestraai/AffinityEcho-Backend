@@ -35,6 +35,14 @@ export interface AgentsSettings {
   tester_user_ids: string[];
   // News agent: today's trending themes, offered to the forum, Nook and feed agents.
   news: NewsSettings;
+  // Quality critic: reviews everything agents write before it goes live.
+  critic: CriticSettings;
+}
+
+export interface CriticSettings {
+  enabled: boolean;
+  // Lowest "coherent" score (1 to 5) that passes; every other score must be at least 3.
+  min_coherent: number;
 }
 
 export const NEWS_CATEGORIES = [
@@ -79,6 +87,7 @@ export const AGENTS_DEFAULTS: AgentsSettings = {
   llm: 'vllm',
   tester_user_ids: [],
   news: { enabled: true, share: 0.5, categories: [...NEWS_CATEGORIES] },
+  critic: { enabled: true, min_coherent: 4 },
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -170,6 +179,22 @@ export function checkAgentsSettings(value: Record<string, unknown>): Partial<Age
           } else throw new BadRequestException(`Unknown news setting: ${name}`);
         }
         out.news = news;
+        break;
+      }
+      case 'critic': {
+        if (!v || typeof v !== 'object' || Array.isArray(v))
+          throw new BadRequestException('critic must be an object');
+        const critic = { ...AGENTS_DEFAULTS.critic };
+        for (const [name, x] of Object.entries(v as Record<string, unknown>)) {
+          if (name === 'enabled') {
+            if (typeof x !== 'boolean') throw new BadRequestException('critic.enabled must be on or off');
+            critic.enabled = x;
+          } else if (name === 'min_coherent') {
+            if (!wholeIn(x, 3, 5)) throw new BadRequestException('critic.min_coherent must be 3, 4 or 5');
+            critic.min_coherent = x as number;
+          } else throw new BadRequestException(`Unknown critic setting: ${name}`);
+        }
+        out.critic = critic;
         break;
       }
       default:

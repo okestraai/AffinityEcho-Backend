@@ -14,6 +14,7 @@ import { SuperAdminGuard } from '../../common/guards/super-admin.guard';
 import { AgentsConductorService } from './agents-conductor.service';
 import { AgentQuotas, QUOTA_LIMITS } from './agents-settings';
 import { AgentsNewsService } from './agents-news.service';
+import { AgentsCriticService } from './agents-critic.service';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -25,7 +26,26 @@ export class AgentsController {
   constructor(
     private readonly conductor: AgentsConductorService,
     private readonly news: AgentsNewsService,
+    private readonly critic: AgentsCriticService,
   ) {}
+
+  @Get('critic/audit')
+  @UseGuards(AdminGuard)
+  @ApiOperation({ summary: 'The quality critic audit: whether one is running and the last result' })
+  criticAudit() {
+    return this.critic.status;
+  }
+
+  @Post('critic/audit')
+  @UseGuards(SuperAdminGuard)
+  @ApiOperation({ summary: 'Check recent agent content with the critic; with apply, remove what fails (never threads real members replied to)' })
+  startCriticAudit(@Body() body: { apply?: boolean; days?: number }) {
+    if (body?.apply !== undefined && typeof body.apply !== 'boolean') throw new BadRequestException('apply must be true or false');
+    const days = body?.days ?? 14;
+    if (!Number.isInteger(days) || days < 1 || days > 30) throw new BadRequestException('days must be a whole number from 1 to 30');
+    // Hundreds of model calls: it runs in the background and the panel polls GET critic/audit.
+    return { started: this.critic.startAudit(body?.apply === true, days) };
+  }
 
   @Get('news')
   @UseGuards(AdminGuard)
