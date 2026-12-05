@@ -73,3 +73,9 @@ export class SetPasswordDto {
   @MaxLength(128)
   password!: string;
 }
+
+export class AdminUnlockDto {
+  @ApiProperty({ example: '123456' })
+  @Matches(/^\d{6}$/, { message: 'The code is 6 digits' })
+  code!: string;
+}

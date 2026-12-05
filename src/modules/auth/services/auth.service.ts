@@ -7,6 +7,7 @@ import {
   Optional,
   ServiceUnavailableException,
   HttpException,
+  ForbiddenException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
@@ -32,6 +33,11 @@ import { RedisService } from '../../../common/services/redis.service';
 import { AttemptCounter } from '../../../common/utils/attempt-counter';
 import { OtpStore, OtpType, newOtp } from '../../../common/utils/otp-store';
 import { SendCodeDto, VerifyCodeDto } from '../dto/code-login.dto';
+import {
+  adminTimeoutMinutes,
+  isAdminRole,
+  setAdminSession,
+} from '../../../common/utils/admin-session';
 
 // Email sign-in codes: valid 10 minutes, 5 tries each, and 3 sends every 5 minutes.
 const LOGIN_CODE_TTL_MS = 10 * 60 * 1000;
@@ -248,10 +254,8 @@ export class AuthService {
     return reply;
   }
 
-  // A right code signs the member in; a new email gets an account with no password.
-  async verifyLoginCode(dto: VerifyCodeDto) {
-    const email = dto.email.toLowerCase();
-    // Caps over longer windows, which a new code doesn't reset, so codes can't be guessed over time.
+  // Caps over longer windows, which a new code doesn't reset, so codes can't be guessed over time.
+  private async assertLoginCode(email: string, code: string): Promise<void> {
     for (const [key, windowMs, max] of [
       [`otp:hour:login:${email}`, 60 * 60 * 1000, LOGIN_CODE_TRIES_PER_HOUR],
       [`otp:day:login:${email}`, 24 * 60 * 60 * 1000, LOGIN_CODE_TRIES_PER_DAY],
@@ -260,14 +264,60 @@ export class AuthService {
         throw new BadRequestException('Too many attempts. Try again later.');
       }
     }
-    const ok = await this.checkOtp(
-      email,
-      dto.code,
-      'login',
-      LOGIN_CODE_MAX_TRIES,
-    );
+    const ok = await this.checkOtp(email, code, 'login', LOGIN_CODE_MAX_TRIES);
     if (!ok)
       throw new UnauthorizedException('That code is wrong or has expired.');
+  }
+
+  // ── ADMIN AREA LOCK ────────────────────────────────────────────
+  // The admin area locks after the admin session timeout; the member sign-in carries on.
+  private assertAdminRole(user: { role?: string }) {
+    if (!isAdminRole(user?.role))
+      throw new ForbiddenException(MSG.ADMIN.ACCESS_REQUIRED);
+  }
+
+  async getAdminSession(user: { role?: string; adminLocked?: boolean }) {
+    this.assertAdminRole(user);
+    return {
+      locked: user.adminLocked === true,
+      timeoutMinutes: await adminTimeoutMinutes(),
+    };
+  }
+
+  async lockAdminSession(user: { userId: string; role?: string }) {
+    this.assertAdminRole(user);
+    await setAdminSession(user.userId, false);
+    logger.info('Admin area locked', { userId: user.userId });
+    return { locked: true };
+  }
+
+  // The code goes to the admin's own email, never to an address from the request.
+  async sendAdminUnlockCode(user: {
+    userId: string;
+    email: string;
+    role?: string;
+  }) {
+    this.assertAdminRole(user);
+    return this.sendLoginCode({ email: user.email } as SendCodeDto);
+  }
+
+  async unlockAdminSession(
+    user: { userId: string; email: string; role?: string },
+    code: string,
+  ) {
+    this.assertAdminRole(user);
+    await this.assertLoginCode(user.email.toLowerCase(), code);
+    await setAdminSession(user.userId, true);
+    logger.info('Admin area unlocked with an email code', {
+      userId: user.userId,
+    });
+    return { locked: false };
+  }
+
+  // A right code signs the member in; a new email gets an account with no password.
+  async verifyLoginCode(dto: VerifyCodeDto) {
+    const email = dto.email.toLowerCase();
+    await this.assertLoginCode(email, dto.code);
 
     let { data: user } = await this.admin
       .from('user_profiles')
@@ -1238,7 +1288,7 @@ export class AuthService {
         throw new UnauthorizedException(MSG.AUTH.ACCOUNT_SUSPENDED);
       }
 
-      const tokens = this.generateTokens(user.id, user.email);
+      const tokens = this.generateTokens(user.id, user.email, payload.sat ?? null);
 
       logger.info('Token refresh successful', { userId: payload.sub });
       return tokens;
@@ -2019,7 +2069,13 @@ export class AuthService {
   }
 
   // PRIVATE: GENERATE TOKENS
-  private generateTokens(userId: string, email: string) {
+  // sat is when the member last really signed in; a refresh carries it over, so it doesn't reopen the admin area.
+  private generateTokens(
+    userId: string,
+    email: string,
+    sat: number | null = Math.floor(Date.now() / 1000),
+  ) {
+    const claims = sat ? { sub: userId, email, sat } : { sub: userId, email };
     try {
       // Calculate expires_in dynamically to avoid hard-coded values
       const accessTokenExpiresIn = '365d';
@@ -2027,7 +2083,7 @@ export class AuthService {
       const refreshTokenExpiresIn = '30d';
 
       const accessToken = this.jwt.sign(
-        { sub: userId, email },
+        claims,
         {
           secret: this.config.get('JWT_SECRET'),
           expiresIn: accessTokenExpiresIn,
@@ -2035,7 +2091,7 @@ export class AuthService {
       );
 
       const refreshToken = this.jwt.sign(
-        { sub: userId, email },
+        claims,
         {
           secret: this.config.get('JWT_REFRESH_SECRET'),
           expiresIn: refreshTokenExpiresIn,

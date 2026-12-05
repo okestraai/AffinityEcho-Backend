@@ -23,6 +23,7 @@ import {
   checkAgentsSettings,
   clearAgentsSettingsCache,
 } from '../../agents/agents-settings';
+import { clearAdminTimeoutCache } from '../../../common/utils/admin-session';
 
 const VALID_KEYS = [
   'general',
@@ -128,6 +129,7 @@ export class AdminSettingsService {
     }
     if (key === 'events' || key === 'storage') clearEventSettingsCache();
     if (key === 'agents') clearAgentsSettingsCache();
+    if (key === 'security') clearAdminTimeoutCache();
     if (key === 'geofence') {
       clearGeofenceSettingsCache();
       // Cached topic lists and feeds were built under the old rules.

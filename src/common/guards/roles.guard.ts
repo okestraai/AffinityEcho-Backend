@@ -2,6 +2,7 @@
 import { Injectable, CanActivate, ExecutionContext } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { ROLES_KEY } from '../decorators/roles.decorator';
+import { assertAdminUnlocked, isAdminRole } from '../utils/admin-session';
 
 @Injectable()
 export class RolesGuard implements CanActivate {
@@ -17,6 +18,9 @@ export class RolesGuard implements CanActivate {
     }
 
     const { user } = context.switchToHttp().getRequest();
-    return requiredRoles.some((role) => user?.role === role);
+    const allowed = requiredRoles.some((role) => user?.role === role);
+    // An admin let in by an admin role goes through the admin area's lock.
+    if (allowed && isAdminRole(user?.role)) assertAdminUnlocked(user);
+    return allowed;
   }
 }

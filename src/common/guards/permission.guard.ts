@@ -10,6 +10,7 @@ import { ConfigService } from '@nestjs/config';
 import { supabaseAdmin } from '../../database/supabase.client';
 import { PERMISSION_KEY } from '../decorators/require-permission.decorator';
 import { MSG } from '../constants/messages';
+import { assertAdminUnlocked } from '../utils/admin-session';
 
 // All valid permission keys — must match frontend exactly
 export const VALID_PERMISSIONS = [
@@ -88,12 +89,16 @@ export class PermissionGuard implements CanActivate {
     if (!user) throw new UnauthorizedException();
 
     // super_admin bypasses all permission checks
-    if (user.role === 'super_admin') return true;
+    if (user.role === 'super_admin') {
+      assertAdminUnlocked(user);
+      return true;
+    }
 
     // Must be admin role to access permission-gated endpoints
     if (user.role !== 'admin') {
       throw new ForbiddenException(MSG.ADMIN.ACCESS_REQUIRED);
     }
+    assertAdminUnlocked(user);
 
     // Load the admin's permission row from DB
     const { data } = await this.admin

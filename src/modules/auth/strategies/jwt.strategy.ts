@@ -10,6 +10,11 @@ import { ConfigService } from '@nestjs/config';
 import { supabaseAdmin } from '../../../database/supabase.client';
 import logger from '../../../common/utils/logger.util';
 import { MSG } from '../../../common/constants/messages';
+import {
+  adminTimeoutMinutes,
+  isAdminLocked,
+  isAdminRole,
+} from '../../../common/utils/admin-session';
 
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy) {
@@ -35,7 +40,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     const { data: user, error } = await this.admin
       .from('user_profiles')
       .select(
-        'id, username, email, privacy_level, has_completed_onboarding, role, is_suspended, is_deleted',
+        'id, username, email, privacy_level, has_completed_onboarding, role, is_suspended, is_deleted, admin_active_at',
       )
       .eq('id', payload.sub)
       .maybeSingle();
@@ -57,8 +62,18 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       throw new UnauthorizedException(MSG.AUTH.ACCOUNT_SUSPENDED);
     }
 
+    // Admins only: whether the admin area has locked for lack of use (the member sign-in is unaffected).
+    const adminLocked = isAdminRole(user.role)
+      ? isAdminLocked(
+          user.admin_active_at,
+          payload.sat,
+          await adminTimeoutMinutes(),
+        )
+      : undefined;
+
     return {
       ...payload,
+      adminLocked,
       userId: user.id,
       email: user.email,
       username: user.username,

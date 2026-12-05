@@ -39,7 +39,12 @@ import { UpdateProfileDto } from '../dto/update-profile.dto';
 import { OnboardingDataDto } from '../dto/onboarding.dto';
 import { ResetPasswordWithOtpDto } from '../dto/reset-password.dto';
 
-import { SendCodeDto, SetPasswordDto, VerifyCodeDto } from '../dto/code-login.dto';
+import {
+  AdminUnlockDto,
+  SendCodeDto,
+  SetPasswordDto,
+  VerifyCodeDto,
+} from '../dto/code-login.dto';
 import { Throttle } from '@nestjs/throttler';
 @ApiTags('Auth')
 @Controller('auth')
@@ -317,6 +322,45 @@ export class AuthController {
   @ApiBody({ type: VerifyCodeDto })
   async verifyLoginCode(@Body() dto: VerifyCodeDto) {
     return this.authService.verifyLoginCode(dto);
+  }
+
+  // ── Admin area lock: the member sign-in stays; only the admin area locks and reopens ──
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth('access-token')
+  @Get('admin-session')
+  @ApiOperation({ summary: 'Whether the admin area is locked for this admin' })
+  async adminSession(@CurrentUser() user: any) {
+    return this.authService.getAdminSession(user);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth('access-token')
+  @Post('admin-session/lock')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Lock the admin area (after the admin idle timeout)' })
+  async lockAdminSession(@CurrentUser() user: any) {
+    return this.authService.lockAdminSession(user);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth('access-token')
+  @Post('admin-session/code')
+  @HttpCode(HttpStatus.OK)
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  @ApiOperation({ summary: "Email the admin a code to open the admin area" })
+  async sendAdminUnlockCode(@CurrentUser() user: any) {
+    return this.authService.sendAdminUnlockCode(user);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth('access-token')
+  @Post('admin-session/unlock')
+  @HttpCode(HttpStatus.OK)
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @ApiOperation({ summary: 'Open the admin area with the emailed code' })
+  @ApiBody({ type: AdminUnlockDto })
+  async unlockAdminSession(@CurrentUser() user: any, @Body() dto: AdminUnlockDto) {
+    return this.authService.unlockAdminSession(user, dto.code);
   }
 
   @UseGuards(JwtAuthGuard)
