@@ -2023,7 +2023,8 @@ export class AuthService {
     try {
       // Calculate expires_in dynamically to avoid hard-coded values
       const accessTokenExpiresIn = '365d';
-      const refreshTokenExpiresIn = '7d';
+      // The web app renews this at most once a day on use, so members stay signed in while they keep visiting.
+      const refreshTokenExpiresIn = '30d';
 
       const accessToken = this.jwt.sign(
         { sub: userId, email },
