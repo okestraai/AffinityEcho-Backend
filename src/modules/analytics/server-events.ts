@@ -10,7 +10,8 @@ export type EventFunnelStep =
   | 'event_registered'
   | 'event_onboarding_completed'
   | 'event_created'
-  | 'event_updated_notified';
+  | 'event_updated_notified'
+  | 'shared_view';
 
 // Never stores emails or names. Fire and forget: tracking can't fail a request.
 export function trackServerEvent(

@@ -11,7 +11,8 @@ import { RateLimitMiddleware } from './common/middlewares/rate-limit.middleware'
 import { CsrfMiddleware } from './common/middlewares/csrf.middleware';
 import { EncryptionUtil } from './common/utils/encryption.util';
 import configuration from './config/configuration';
-import { ThrottlerModule, ThrottlerGuard } from '@nestjs/throttler';
+import { ThrottlerModule } from '@nestjs/throttler';
+import { ClientIpThrottlerGuard } from './common/guards/client-ip-throttler.guard';
 import { APP_GUARD } from '@nestjs/core';
 import { EncryptionModule } from './modules/encryption/encryption.module';
 import { NooksModule } from './modules/nooks/nooks.module';
@@ -26,6 +27,7 @@ import { RedisModule } from './common/services/redis.module';
 import { CompaniesModule } from './modules/companies/companies.module';
 import { GeoModule } from './modules/geo/geo.module';
 import { AgentsModule } from './modules/agents/agents.module';
+import { PublicContentModule } from './modules/public-content/public-content.module';
 import { BullModule } from '@nestjs/bullmq';
 import { getBullConfig } from './config/bull.config';
 import { ScheduleModule } from '@nestjs/schedule';
@@ -86,6 +88,7 @@ import { AnalyticsModule } from './modules/analytics/analytics.module';
     CompaniesModule,
     GeoModule,
     AgentsModule,
+    PublicContentModule,
     DigestModule,
   ],
   controllers: [AppController],
@@ -103,7 +106,7 @@ import { AnalyticsModule } from './modules/analytics/analytics.module';
     EmailService,
     {
       provide: APP_GUARD,
-      useClass: ThrottlerGuard,
+      useClass: ClientIpThrottlerGuard,
     },
   ],
 })
