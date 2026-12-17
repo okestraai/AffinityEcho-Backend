@@ -8,6 +8,7 @@ import * as path from 'path';
 import * as ejs from 'ejs';
 import { getPool } from '../../database/pg-client';
 import { DigestService, DigestRecipient } from '../../modules/digest/digest.service';
+import { framingOf } from '../../modules/digest/digest-framings';
 import { DigestCronJobs } from '../../jobs/digest-cron.jobs';
 import {
   digestUnsubscribeToken,
@@ -74,7 +75,7 @@ function setup(opts: {
   const encryption = { decrypt: (v: string) => { if (!v.startsWith('enc:')) throw new Error('bad'); return v.slice(4); } };
   // The Copywriter agent: by default it falls back to the template subject.
   const copywriter = {
-    write: jest.fn(async (r: any) => opts.copy ?? { subject: r.fallback, angle: 'template', source: 'template' }),
+    write: jest.fn(async (r: any) => opts.copy ?? { subject: r.fallback, angle: r.fallbackFraming ?? 'template', source: 'template' }),
   };
   const service = new DigestService(config as any, feeds as any, spaces as any, email as any, encryption as any, copywriter as any);
   return { service, feeds, email, queries, copywriter };
@@ -159,7 +160,8 @@ describe('DigestService.send', () => {
     expect(await service.send(ME, 'daily', { now: NOW })).toBe('sent');
     const [to, subject, data] = email.sendDigestEmail.mock.calls[0];
     expect(to).toBe('me@mail.com');
-    expect(subject).toBe('me, people replied to you, plus "Topic t1"');
+    // Replies to the member come first, then the top item by its own title.
+    expect(subject).toBe('me, you have replies, plus a talk on "Topic t1"');
     expect(data.username).toBe('me');
     expect(data.unsubscribeUrl).toMatch(/^https:\/\/api\.test\/api\/v1\/email\/unsubscribe\?token=/);
     expect(data.settingsUrl).toContain('/dashboard/profile?tab=settings&utm_source=digest');
@@ -179,7 +181,9 @@ describe('DigestService.send', () => {
     // Without the casts Postgres rejects it: "inconsistent types deduced for parameter $3".
     expect(finish.sql).toContain('status = $3::varchar');
     expect(finish.sql).toContain("WHEN $3::varchar = 'sent'");
-    expect(finish.params.slice(5)).toEqual([expect.stringMatching(/^me, /), 'template', 'template']);
+    // The template subject records the framing it used.
+    expect(finish.params.slice(5)).toEqual([expect.stringMatching(/^me, .*"Topic t1"/), expect.any(String), 'template']);
+    expect(finish.params[6]).not.toBe('template');
   });
 
   it('only counts content newer than the last digest, and skips when nothing is new', async () => {
@@ -253,30 +257,40 @@ describe('Digest subject', () => {
     expect(service.nameFor({ ...ME, username: null })).toBe('there');
   });
 
-  it('leads with the top item and rotates its wording by member and day', () => {
+  it('says members are discussing the top item, and rotates the framing by member and day', () => {
     const c = content({ topics: [item({})] });
     const lines = new Set(['u1:2026-12-07', 'u2:2026-12-07', 'u3:2026-12-07', 'u1:2026-12-08', 'u1:2026-12-09'].map((seed) => service.subject(c, 'daily', 'Maria', seed)));
-    expect(lines.size).toBeGreaterThan(1);
+    expect(lines.size).toBeGreaterThan(2);
     for (const line of lines) {
       expect(line.startsWith('Maria, ')).toBe(true);
-      expect(line).toContain('Asking for a raise');
+      expect(line).toContain('"Asking for a raise');
+      expect(framingOf(line)).not.toBeNull();
       expect(line.length).toBeLessThanOrEqual(78);
     }
     expect(service.subject(c, 'daily', 'Maria', 'u1:2026-12-07')).toBe(service.subject(c, 'daily', 'Maria', 'u1:2026-12-07'));
   });
 
-  it('fits a long headline on one phone line', () => {
-    const long = 'x'.repeat(200);
-    expect(service.subject(content({ topics: [item({ title: long })] }), 'daily', 'Christopher', 's').length).toBeLessThanOrEqual(78);
+  it("avoids the framing of the member's recent subjects", () => {
+    const c = content({ topics: [item({})] });
+    const first = service.subject(c, 'daily', 'Maria', 'u1:2026-12-07');
+    const next = service.subject(c, 'daily', 'Maria', 'u1:2026-12-07', [first]);
+    expect(framingOf(next)).not.toBe(framingOf(first));
+  });
+
+  it('fits a long headline on one phone line, cut at a word', () => {
+    const long = 'word '.repeat(60);
+    const line = service.subject(content({ topics: [item({ title: long })] }), 'daily', 'Christopher', 's');
+    expect(line.length).toBeLessThanOrEqual(78);
+    expect(line).toMatch(/"(word )*word…"/);
   });
 
   it('says how long a Nook stays open, and puts replies to the member first', () => {
-    expect(service.subject(content({ nooks: [item({ kind: 'nook', title: 'Night shift check-in', closesIn: '9h' })] }), 'daily', 'Sam', 's'))
-      .toBe('Sam, "Night shift check-in" is open for 9h. Come talk');
+    const nookLine = service.subject(content({ nooks: [item({ kind: 'nook', title: 'Night shift check-in', closesIn: '9h', comments: 1 })] }), 'daily', 'Sam', 's');
+    expect(nookLine).toContain('"Night shift check-in"');
     expect(service.subject(content({ activity: [{ id: '1', title: 't', message: 'm' }], topics: [item({})] }), 'daily', 'Sam', 's'))
-      .toMatch(/^Sam, people replied to you, plus "Asking for a raise/);
+      .toMatch(/^Sam, you have replies, plus a talk on "Asking for a raise/);
     expect(service.subject(content({ activity: [{ id: '1', title: 't', message: 'm' }, { id: '2', title: 't', message: 'm' }] }), 'daily', 'Sam', 's'))
-      .toBe('Sam, you have 2 new updates waiting');
+      .toBe('Sam, you have 2 new updates on AffinityEcho');
   });
 });
 

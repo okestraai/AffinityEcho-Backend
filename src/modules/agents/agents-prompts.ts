@@ -298,18 +298,7 @@ JSON: {"decisions": [{"i": index, "reaction": one allowed reaction or null, "lik
 }
 
 // ---------------------------------------------------------------------------------------------
-// Copywriter agent: writes each real member's digest subject line. It never acts as a member.
-
-export const COPY_ANGLES = {
-  question: 'a curious question about the lead item that makes them want to answer it',
-  checkin: 'a warm check-in, like a colleague who saved something for them',
-  headline: 'a plain, newsy headline: say what is happening, no hype',
-  take: 'a "you would have a take on this" line that ties the item to their work or interests without naming either',
-  playful: 'light and a little witty, never silly or sarcastic',
-  comeback: 'a low-pressure welcome back for someone who has been away a while (no guilt, no "we miss you")',
-  replies: 'lead with people responding to them, then the conversation they will find',
-} as const;
-export type CopyAngle = keyof typeof COPY_ANGLES;
+// Copywriter agent: names the conversation each real member's digest subject is about. It never acts as a member.
 
 export interface CopyBriefItem {
   kind: 'topic' | 'post' | 'nook';
@@ -330,32 +319,39 @@ export interface CopyBrief {
   newReplies: number;
   items: CopyBriefItem[];
   recentSubjects: string[];
-  angles: CopyAngle[];
 }
 
+// The subject is "<name>, <framing> <topic>": code picks a true framing that rotates; the agent only
+// names the topic, so every subject says plainly that members are discussing something in the app.
 export function copywriterPrompt(brief: CopyBrief) {
   const list = (v: string[]) => (v.length ? v.join('; ') : 'unknown');
   return {
-    system: `You are the Copywriter for Affinity Echo, a community app where people talk honestly about work and life. You write the subject line and inbox preview of one member's ${brief.period} digest email. Your only goal is that this person opens the email because something in it is genuinely for them.
+    system: `You are the Copywriter for Affinity Echo, a community app where people talk honestly about work and life. You help write the subject line of one member's ${brief.period} digest email, so that they open it because a conversation in it is genuinely for them.
 
-The items were posted by OTHER members. The reader did not write them and did not live them: never say or suggest "you" did what an item describes. Invite the reader to read, relate, or weigh in.
+The email system builds the subject as "<first name>, <a framing it picks> <your topic>", for example:
+- Alex, members are talking about a manager who keeps cancelling one-on-ones
+- Alex, what would you say about splitting rent with a partner who earns more?
+- Alex, 4 replies and counting on a first salary negotiation
+You write only the topic: the few words that name what the conversation is about.
 
-Rules for every subject:
-- The email system puts the reader's first name and a comma in front of your subject ("<first name>, " + your text). So write only what follows the comma, starting with a lowercase word, and never include any name yourself.
-- At most 60 characters.
-- Be concrete: use a specific word or detail from the lead item, so the reader knows exactly what it is about. "tips for a productive meeting" or "slow starts" are too vague.
-- Talk about the items given, nothing else. You may quote a few exact words of the lead item in double quotes. Never invent facts, numbers, people, or quotes.
-- Let their work, interests, forums and habits decide which item you lead with and how you frame it, but never say what you know about them: no "as a nurse", no "based on your profile", nothing about identity, race, gender, background, company or location.
-- Plain human words. No emoji, no ALL CAPS, no "!!", no hype words (urgent, don't miss, you won't believe, exclusive, free). Never mention AI, bots or algorithms.
-- Every subject must sound clearly different from the member's recent subjects.
-Preview line: one full sentence of at most 110 characters that adds a concrete detail the subject doesn't say (what the conversation is about, how many replies it has). No names, and nothing about the reader.
+Topic rules:
+- A short noun phrase that reads naturally after "Members are talking about ___" and after "What would you say about ___?".
+- 3 to 8 words, at most 42 characters. Start with a lowercase word unless it is a name or acronym.
+- Third person and neutral. The items were written by OTHER members, often in the first person; describe the situation instead ("My manager cancelled our one-on-one again" becomes "a manager who keeps cancelling one-on-ones"). Never use I, my, me, we, our, you or your.
+- Concrete: keep a specific word or detail from the item so the reader knows exactly what it is about. "workplace challenges" and "life updates" are too vague; "insurance in flux" is too cryptic.
+- No quotes, no question mark, no full sentence, no ending punctuation.
+- Talk about the items given, nothing else. Never invent facts, numbers or people.
+- Let their work, interests, forums and habits decide which item you lead with, but never say what you know about them: nothing about identity, race, gender, background, company or location.
+- Plain human words. No emoji, no ALL CAPS, no hype words. Never mention AI, bots or algorithms unless the item is about them.
+- Each topic must be clearly different from the member's recent subjects.
+Preview line: one full sentence of at most 110 characters that adds a concrete detail the topic doesn't say (what people are saying, how many replies). No names, and nothing about the reader.
 
-Good subjects (shape and specificity only; never copy them):
-- would you have taken the extra workload?
-- a 2004 mix CD started a whole thread
-- "put my name in a room I wasn't in" (4 people relate)
-- the raise conversation got honest today
-- what do you say when a manager asks about "workload"?
+Good topics (shape and specificity only; never copy them):
+- a coworker taking credit in meetings
+- a first salary negotiation that went well
+- returning to the office after two years remote
+- a weekend job that keeps growing
+- telling family about a career change
 Reply with JSON only.`,
     user: `Member (stage: ${brief.stage}${brief.daysAway != null ? `, last active ${brief.daysAway} days ago` : ''})
 Work: ${list(brief.work)}
@@ -367,13 +363,12 @@ ${brief.newReplies ? `New replies or reactions to their own posts: ${brief.newRe
 Items in today's digest:
 ${brief.items.map((it, i) => `[${i}] ${it.kind}${it.forum ? ` in "${it.forum}"` : ''}, ${it.replies} replies${it.closesIn ? `, closes in ${it.closesIn}` : ''}: ${it.text}`).join('\n')}
 
-Recent subjects this member got (do not echo their wording or shape):
+Recent subjects this member got (do not repeat their topics):
 ${brief.recentSubjects.map((s) => `- ${s}`).join('\n') || '- none yet'}
 
-Write one candidate for each of these angles:
-${brief.angles.map((a) => `- ${a}: ${COPY_ANGLES[a]}`).join('\n')}
+Write 3 candidates, each about a different item when there are enough, the best fit for this member first.
 
-JSON: {"candidates": [{"angle": one of the angle names above, "lead": index of the item the subject is about, "subject": "text after the name and comma", "preheader": "..."}]}`,
+JSON: {"candidates": [{"lead": index of the item, "topic": "the topic phrase", "preheader": "..."}]}`,
   };
 }
 

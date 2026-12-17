@@ -13,6 +13,7 @@ import logger from '../../common/utils/logger.util';
 import { digestUnsubscribeToken } from './digest-token';
 import { EncryptionUtil } from '../../common/utils/encryption.util';
 import { AgentsCopywriterService, DigestCopy } from '../agents/agents-copywriter.service';
+import { fallbackSubject } from './digest-framings';
 
 export type DigestPeriod = 'daily' | 'weekly';
 
@@ -274,57 +275,30 @@ export class DigestService {
   }
 
   /**
-   * A personal subject that opens with the member's name and leads with their top item.
-   * The wording rotates per member and day so the same line doesn't land every morning.
+   * The template subject, for when the Copywriter can't write one: the member's name, a framing that
+   * says members are discussing it on AffinityEcho (rotating by member and day, never one they got in
+   * their recent subjects), and the top item's own title in quotes.
    */
-  subject(content: DigestContent, period: DigestPeriod, name: string, seed = ''): string {
+  subject(content: DigestContent, period: DigestPeriod, name: string, seed = '', recentSubjects: string[] = []): string {
+    return this.templateCopy(content, period, name, seed, recentSubjects).subject;
+  }
+
+  private templateCopy(content: DigestContent, period: DigestPeriod, name: string, seed: string, recentSubjects: string[]) {
     const lead = content.topics[0] ?? content.posts[0] ?? content.nooks[0];
-    const pick = (options: string[]) => {
-      let h = 0;
-      for (const ch of seed) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
-      return options[h % options.length];
-    };
-    const fit = (build: (headline: string) => string, text: string) => {
-      // Keep the whole subject short enough to show in full on a phone.
-      for (let max = 60; max >= 20; max -= 10) {
-        const line = build(clip(text, max));
-        if (line.length <= 78) return line;
-      }
-      return build(clip(text, 20));
-    };
-
     const replies = content.activity.length;
-    if (replies > 0 && !lead)
-      return `${name}, you have ${replies} new update${replies === 1 ? '' : 's'} waiting`;
-    if (!lead)
-      return period === 'weekly' ? `${name}, here's your week on AffinityEcho` : `${name}, here's what you missed today`;
-
-    const text = lead.title || lead.snippet;
-    if (replies > 0)
-      return fit((h) => `${name}, people replied to you, plus "${h}"`, text);
-    if (period === 'weekly')
-      return fit((h) => pick([
-        `${name}, the conversation of the week: "${h}"`,
-        `${name}, you missed this one this week: "${h}"`,
-      ]), text);
-    if (lead.kind === 'nook')
-      return fit((h) => `${name}, "${h}" is open for ${lead.closesIn}. Come talk`, text);
-    if (lead.kind === 'post')
-      return fit((h) => pick([
-        `${name}, this post has people talking: "${h}"`,
-        `${name}, would you agree? "${h}"`,
-      ]), text);
-    return fit((h) => pick(lead.comments >= 3
-      ? [
-          `${name}, everyone's weighing in on "${h}"`,
-          `${name}, ${lead.comments} people have thoughts on "${h}"`,
-          `${name}, what would you say? "${h}"`,
-        ]
-      : [
-          `${name}, you'll want to see this: "${h}"`,
-          `${name}, what would you say? "${h}"`,
-          `${name}, someone asked: "${h}"`,
-        ]), text);
+    if (!lead) {
+      const subject = replies > 0
+        ? `${name}, you have ${replies} new update${replies === 1 ? '' : 's'} on AffinityEcho`
+        : period === 'weekly' ? `${name}, here's your week on AffinityEcho` : `${name}, here's what members discussed today`;
+      return { subject, framing: 'template' };
+    }
+    return fallbackSubject(
+      name,
+      lead.title || lead.snippet,
+      { kind: lead.kind, replies: lead.comments, closesIn: lead.closesIn, newReplies: replies, period },
+      seed,
+      recentSubjects,
+    );
   }
 
   private async claim(userId: string, day: string): Promise<boolean> {
@@ -379,7 +353,8 @@ export class DigestService {
    */
   private async copyFor(user: DigestRecipient, content: DigestContent, period: DigestPeriod, name: string, now: number) {
     const seed = `${user.id}:${new Date(now).toISOString().slice(0, 10)}`;
-    const fallback = this.subject(content, period, name, seed);
+    const recentSubjects = await this.recentSubjects(user.id);
+    const fallback = this.templateCopy(content, period, name, seed, recentSubjects);
     const items = [...content.topics, ...content.posts, ...content.nooks];
     const copy = await this.copywriter.write({
       userId: user.id,
@@ -393,8 +368,9 @@ export class DigestService {
         closesIn: it.closesIn,
       })),
       newReplies: content.activity.length,
-      recentSubjects: await this.recentSubjects(user.id),
-      fallback,
+      recentSubjects,
+      fallback: fallback.subject,
+      fallbackFraming: fallback.framing,
       seed,
     });
     const lead = copy.lead != null ? items[copy.lead] : undefined;

@@ -2,6 +2,7 @@ jest.mock('../../database/pg-client', () => ({ getPool: jest.fn() }));
 
 import { getPool } from '../../database/pg-client';
 import { AgentsCopywriterService, CopyRequest, overlap } from '../../modules/agents/agents-copywriter.service';
+import { SUBJECT_MAX, framingOf } from '../../modules/digest/digest-framings';
 
 const PROFILE = {
   job_title: 'Nurse practitioner',
@@ -43,9 +44,8 @@ const req = (over: Partial<CopyRequest> = {}): CopyRequest => ({
 });
 
 const draft = (over: any = {}) => ({
-  angle: 'question',
   lead: 0,
-  subject: 'how did you ask for your last raise?',
+  topic: 'asking for a raise after a review',
   preheader: 'Five people have already shared what worked',
   ...over,
 });
@@ -65,16 +65,15 @@ function setup(opts: { reply?: any; fail?: boolean; env?: Record<string, string>
 }
 
 describe('Copywriter agent', () => {
-  it('writes a subject that opens with the name, filled in after the model', async () => {
+  it('names the topic and frames it after the member name, which the model never sees', async () => {
     const { agent, llm } = setup();
     const copy = await agent.write(req());
-    expect(copy).toMatchObject({
-      subject: 'Maria, how did you ask for your last raise?',
-      preheader: 'Five people have already shared what worked',
-      lead: 0,
-      angle: 'question',
-      source: 'agent',
-    });
+    expect(copy.source).toBe('agent');
+    expect(copy.subject.startsWith('Maria, ')).toBe(true);
+    expect(copy.subject).toContain('asking for a raise after a review');
+    expect(copy.subject.length).toBeLessThanOrEqual(SUBJECT_MAX);
+    expect(framingOf(copy.subject)).toBe(copy.angle);
+    expect(copy).toMatchObject({ preheader: 'Five people have already shared what worked', lead: 0 });
     const [system, user, options] = (llm.json as jest.Mock).mock.calls[0];
     expect(options).toMatchObject({ prefer: 'vllm', vllmOnly: true });
     const prompt = `${system}\n${user}`;
@@ -87,56 +86,71 @@ describe('Copywriter agent', () => {
     expect(prompt).toContain('stage: lapsed');
   });
 
-  it('offers a welcome-back angle to lapsed members and a replies angle when people answered them', () => {
+  it('frames a lapsed member with new replies by their situation first', async () => {
     const { agent } = setup();
-    expect(agent.angles('lapsed', 2, 's')).toEqual(expect.arrayContaining(['replies', 'comeback']));
-    expect(agent.angles('active', 0, 's')).not.toContain('comeback');
-    expect(agent.angles('active', 0, 's')).toHaveLength(4);
+    // PROFILE is lapsed (40 days away); with replies the replies framing comes first.
+    const copy = await agent.write(req({ newReplies: 2 }));
+    expect(copy.angle).toBe('replies');
+    expect(copy.subject).toBe('Maria, you have replies, plus a talk on asking for a raise after a review');
   });
 
-  it('drops drafts that break the rules and keeps the best survivor', async () => {
+  it('drops topics that break the rules and keeps the best survivor', async () => {
     const { agent } = setup({
       reply: {
         candidates: [
-          draft({ subject: 'ok' }), // too short
-          draft({ subject: 'URGENT: read this now' }),
-          draft({ subject: '12 people answered this' }), // invented number
-          draft({ subject: 'our AI picked this for you' }),
-          draft({ subject: '"a raise for everyone" is trending' }), // misquote
-          draft({ subject: 'this is wild 🔥' }),
+          draft({ topic: 'raises' }), // too short
+          draft({ topic: 'URGENT raise news for everyone' }),
+          draft({ topic: '12 people asking for a raise' }), // invented number
+          draft({ topic: 'how I asked for my raise' }), // first person
+          draft({ topic: 'would you ask for a raise?' }), // a question
+          draft({ topic: '"a raise for everyone" now' }), // quotes
+          draft({ topic: 'raise talk after reviews 🔥' }),
+          draft({ topic: 'a team lunch idea for fridays' }), // nothing from the item
           draft({ lead: 7 }),
-          draft({ subject: `${'very '.repeat(20)}long` }),
-          draft({ angle: 'checkin', lead: 1, subject: 'the night shift crowd is talking for 9h more' }),
+          draft({ topic: `${'very '.repeat(12)}long raise` }),
+          draft({ lead: 1, topic: 'the night shift check-in crowd' }),
         ],
       },
     });
     const copy = await agent.write(req());
     expect(copy.source).toBe('agent');
-    expect(copy.subject).toBe('Maria, the night shift crowd is talking for 9h more');
     expect(copy.lead).toBe(1);
+    expect(copy.subject).toContain('the night shift check-in crowd');
   });
 
-  it('puts the real name first even when the model opens with a name or placeholder of its own', () => {
+  it('cleans what small models add around the topic', () => {
     const { agent } = setup();
-    // Seen from the live 8B model: it invented a name.
-    expect(agent.review(draft({ subject: ' Drew, old raise stories never get old' }), req())!.subject).toBe(
-      'Maria, old raise stories never get old',
-    );
-    expect(agent.review(draft({ subject: '{name}, Raise talk is getting honest' }), req())!.subject).toBe('Maria, raise talk is getting honest');
-    expect(agent.review(draft({ subject: '"Asking for a raise" is getting answers' }), req())!.subject).toBe(
-      'Maria, "Asking for a raise" is getting answers',
-    );
+    const t = (topic: string) => agent.review(draft({ topic }), req())?.topic;
+    // Seen from the live model: an invented name, the placeholder, an echoed framing, a full stop.
+    expect(t('Drew, raise stories after a review')).toBe('raise stories after a review');
+    expect(t('{name}, Raise talk after a review')).toBe('raise talk after a review');
+    expect(t('Members are talking about asking for a raise')).toBe('asking for a raise');
+    expect(t('Asking for a raise after a review.')).toBe('asking for a raise after a review');
+    // Older drafts that still say "subject" are read too.
+    expect(agent.review({ lead: 0, subject: 'raise talk after a review', preheader: '' } as any, req())?.topic).toBe('raise talk after a review');
   });
 
-  it('drops vague subjects and lines that reveal what it knows about the reader', () => {
-    // These came from the live model.
+  it('keeps a name the item capitalises, and acronyms', () => {
     const { agent } = setup();
-    expect(agent.review(draft({ subject: 'slow starts' }), req())).toBeNull();
-    expect(agent.review(draft({ subject: 'raise review' }), req())).toBeNull();
+    const r = req({ items: [{ kind: 'topic', text: 'Moving to Texas for a remote HR job', forum: null, replies: 2 }] });
+    expect(agent.review(draft({ topic: 'Texas moves for remote work' }), r)?.topic).toBe('Texas moves for remote work');
+    expect(agent.review(draft({ topic: 'HR jobs that go fully remote' }), r)?.topic).toBe('HR jobs that go fully remote');
+    expect(agent.review(draft({ topic: 'Moving states for a remote job' }), r)?.topic).toBe('moving states for a remote job');
+  });
+
+  it('drops lines that reveal what it knows about the reader', () => {
+    const { agent } = setup();
     expect(agent.review(draft({ preheader: '...five people weighed in' }), req())!.preheader).toBe('Five people weighed in');
-    expect(agent.review(draft({ subject: 'as someone who leads, a raise question' }), req())).toBeNull();
+    expect(agent.review(draft({ topic: 'as a nurse asking for a raise' }), req())).toBeNull();
     expect(agent.review(draft({ preheader: "you're back, and it's time for that raise" }), req())).toBeNull();
     expect(agent.review(draft({ preheader: 'related to your work' }), req())).toBeNull();
+  });
+
+  it('may name AI when the item itself is about it', () => {
+    const { agent } = setup();
+    const r = req({ items: [{ kind: 'topic', text: 'Is AI changing your job?', forum: null, replies: 3 }] });
+    expect(agent.review(draft({ topic: 'AI changing everyday jobs' }), r)).not.toBeNull();
+    expect(agent.review(draft({ topic: 'an algorithm for asking for a raise' }), req())).toBeNull();
   });
 
   it('tries a second draft before falling back', async () => {
@@ -148,46 +162,32 @@ describe('Copywriter agent', () => {
     expect(llm.json).toHaveBeenCalledTimes(2);
   });
 
-  it('may name AI when the item itself is about it', () => {
-    const { agent } = setup();
-    const r = req({ items: [{ kind: 'topic', text: 'Is AI changing your job?', forum: null, replies: 3 }] });
-    expect(agent.review(draft({ subject: 'is AI changing how people work?' }), r)).not.toBeNull();
-  });
-
-  it("won't reuse a recent subject and prefers lines unlike the member's last ones", async () => {
-    const recent = ['Maria, how did you ask for your last raise?'];
+  it("never repeats the framing of the member's recent subjects, and prefers new topics", async () => {
+    const recent = [
+      'Maria, members are talking about asking for a raise after a review',
+      'Maria, what members are discussing: night shifts',
+    ];
     const { agent } = setup({
-      reply: {
-        candidates: [
-          draft(), // identical to a recent subject
-          draft({ angle: 'headline', subject: 'how did you ask for a raise?' }),
-          draft({ angle: 'take', subject: 'a review went well. Now what?' }),
-        ],
-      },
+      reply: { candidates: [draft(), draft({ topic: 'what to say after a great review' })] },
     });
     const copy = await agent.write(req({ recentSubjects: recent }));
-    expect(copy.subject).toBe('Maria, a review went well. Now what?');
-    expect(overlap('Maria, how did you ask for a raise?', recent[0])).toBeGreaterThan(0.5);
+    expect(['talking', 'comeback']).not.toContain(copy.angle);
+    expect(copy.subject).toContain('what to say after a great review');
+    expect(overlap('asking for a raise after a review', recent[0])).toBeGreaterThanOrEqual(0.5);
   });
 
-  it('steers members on the same day away from the same line', async () => {
-    const both = {
-      candidates: [
-        draft({ angle: 'headline', subject: 'people are comparing raise stories' }),
-        draft({ angle: 'take', subject: 'would you have pushed for a bigger raise?' }),
-      ],
-    };
-    const { agent } = setup({ reply: both });
-    const first = await agent.write(req({ seed: 'u1:2026-12-05' }));
-    const second = await agent.write(req({ userId: 'u2', name: 'Sam', seed: 'u2:2026-12-05' }));
-    expect(first.subject.replace('Maria', '')).not.toBe(second.subject.replace('Sam', ''));
+  it('spreads framings across members on the same day', async () => {
+    const { agent } = setup();
+    const angles = new Set<string>();
+    for (let i = 0; i < 8; i++) angles.add((await agent.write(req({ userId: `u${i}`, seed: `u${i}:2026-12-05` }))).angle);
+    expect(angles.size).toBeGreaterThanOrEqual(5);
   });
 
   it('falls back to the template when vLLM fails, nothing passes, or it is switched off', async () => {
-    expect(await setup({ fail: true }).agent.write(req())).toEqual({
-      subject: req().fallback, angle: 'template', source: 'template',
+    expect(await setup({ fail: true }).agent.write(req({ fallbackFraming: 'ask' }))).toEqual({
+      subject: req().fallback, angle: 'ask', source: 'template',
     });
-    expect((await setup({ reply: { candidates: [draft({ subject: 'no name' })] } }).agent.write(req())).source).toBe('template');
+    expect((await setup({ reply: { candidates: [draft({ topic: 'no' })] } }).agent.write(req())).source).toBe('template');
     const off = setup({ env: { DIGEST_COPYWRITER: 'off' } });
     expect((await off.agent.write(req())).source).toBe('template');
     expect(off.llm.json).not.toHaveBeenCalled();
